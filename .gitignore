@@ -1,0 +1,7 @@
+/kb
+/dist/
+kb.db
+kb.db-*
+kb.keys
+*.key
+.env
