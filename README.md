@@ -376,4 +376,4 @@ Le driver SQLite (ncruces/go-sqlite3, Go pur, extension FTS5 activée) est isol�
 
 ## Licence
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md) : libre et gratuit pour tout usage non commercial (personnel, recherche, enseignement, associations, organismes publics). Tout usage commercial, dont l'usage en entreprise, l'hébergement pour des tiers ou l'intégration à un produit vendu, demande une licence commerciale : voir [COMMERCIAL.md](COMMERCIAL.md).
+[MIT](LICENSE) : libre d'utiliser, de modifier et de redistribuer, y compris pour un usage commercial, en gardant la mention de copyright.
