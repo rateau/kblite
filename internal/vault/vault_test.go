@@ -208,7 +208,8 @@ func TestIdentitiesFromEnv(t *testing.T) {
 	if created || id2.String() != id1.String() {
 		t.Fatal("l'identité par défaut doit être réutilisée")
 	}
-	if ids, _ := Identities(); len(ids) != 1 || !strings.HasPrefix(path, os.Getenv("XDG_CONFIG_HOME")) && !windows {
+	cfgDir, _ := os.UserConfigDir() // ~/.config sous Linux, ~/Library/Application Support sous macOS
+	if ids, _ := Identities(); len(ids) != 1 || !strings.HasPrefix(path, cfgDir) {
 		t.Fatalf("identité par défaut non trouvée : %v %s", ids, path)
 	}
 }

@@ -374,13 +374,13 @@ What it protects against: a leaked disk, backup or Git repository. Without an id
 
 ### Identities
 
-An identity is a private key `kbsec1…`; its public key `kbpub1…` can be shared freely. `kb init -encrypt` creates one if none is found, in `~/.config/kb/identity.key` (one per user, outside any base, mode 0600). **Without this file the base is lost**: back it up elsewhere, in a password manager for instance.
+An identity is a private key `kbsec1…`; its public key `kbpub1…` can be shared freely. `kb init -encrypt` creates one if none is found, in your user configuration folder: `~/.config/kb/identity.key` on Linux, `~/Library/Application Support/kb/identity.key` on macOS, `%AppData%\kb\identity.key` on Windows (one per user, outside any base, mode 0600). **Without this file the base is lost**: back it up elsewhere, in a password manager for instance.
 
 An encrypted base opens with the first matching identity among:
 
 1. `KB_IDENTITY_KEY`: the `kbsec1…` key itself, for a container or a CI secret;
 2. `KB_IDENTITY`: one or more identity files, separated by `:` (`;` on Windows);
-3. `~/.config/kb/identity.key`.
+3. the default identity file above.
 
 ### Share, revoke, rotate
 
