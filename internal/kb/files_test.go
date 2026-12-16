@@ -115,3 +115,48 @@ func TestMemories(t *testing.T) {
 		t.Fatalf("mémoire vide acceptée : %v", err)
 	}
 }
+
+func TestCreateDocInFolder(t *testing.T) {
+	k := openTestKB(t)
+
+	id, err := k.CreateDocIn("ringover", Doc{Title: "Stack technique", Body: "Go, SQLite. Voir [[ringover/qui-suis-je]] et [[ringover/qui-suis-je]]."})
+	if err != nil || id != "ringover/stack-technique" {
+		t.Fatalf("création dans un dossier : %q %v", id, err)
+	}
+	if id2, err := k.CreateDocIn("/ringover/", Doc{Title: "Stack technique", Body: "Autre texte."}); err != nil || id2 != "ringover/stack-technique-2" {
+		t.Fatalf("doublon de nom : %q %v", id2, err)
+	}
+	for _, bad := range []string{"../x", ".cache", "a/../../b"} {
+		if _, err := k.CreateDocIn(bad, Doc{Title: "x", Body: "y"}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("dossier accepté à tort : %q %v", bad, err)
+		}
+	}
+
+	files, err := k.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *FileInfo
+	for i := range files {
+		if files[i].ID == id {
+			got = &files[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("fiche absente de la liste : %+v", files)
+	}
+	if got.Excerpt != "Go, SQLite. Voir ringover/qui-suis-je et ringover/qui-suis-je." {
+		t.Fatalf("aperçu : %q", got.Excerpt)
+	}
+	if len(got.Links) != 1 || got.Links[0] != "ringover/qui-suis-je" {
+		t.Fatalf("liens : %+v", got.Links)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	body := "# Titre\n\n- **Un** point\n```\ncode\n" + strings.Repeat("mot ", 80)
+	p := preview(body, 40)
+	if strings.Contains(p, "#") || strings.Contains(p, "**") || !strings.HasSuffix(p, "…") || len([]rune(p)) > 41 {
+		t.Fatalf("aperçu : %q", p)
+	}
+}

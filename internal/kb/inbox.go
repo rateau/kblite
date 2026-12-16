@@ -187,8 +187,18 @@ func (k *KB) Reject(id string) error {
 	return os.Remove(k.itemPath(id))
 }
 
-func (k *KB) writeNewDoc(d Doc) (string, error) {
+func (k *KB) writeNewDoc(d Doc) (string, error) { return k.writeNewDocIn("", d) }
+
+// writeNewDocIn écrit une nouvelle fiche dans le dossier dir de docs/ (vide :
+// la racine), sous un nom libre.
+func (k *KB) writeNewDocIn(dir string, d Doc) (string, error) {
 	base := k.newName(d.Title)
+	if dir != "" {
+		if err := os.MkdirAll(filepath.Join(k.DocsDir(), filepath.FromSlash(dir)), 0o755); err != nil {
+			return "", err
+		}
+		base = dir + "/" + base
+	}
 	id := base
 	for i := 2; ; i++ {
 		if _, err := os.Stat(filepath.Join(k.DocsDir(), id+".md")); errors.Is(err, os.ErrNotExist) {

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,10 @@ type FileInfo struct {
 	Tags    []string `json:"tags,omitempty"`
 	Size    int64    `json:"size"`
 	Updated string   `json:"updated"`
+	// Excerpt : début du texte, sans titres ni balises, pour un aperçu.
+	Excerpt string `json:"excerpt"`
+	// Links : identifiants cités en [[lien]], pour dessiner le graphe.
+	Links []string `json:"links,omitempty"`
 }
 
 // Files liste les fichiers Markdown de docs/, lus sur le disque, les plus
@@ -79,6 +84,7 @@ func (k *KB) Files() ([]FileInfo, error) {
 		files = append(files, FileInfo{
 			ID: id, Title: d.Title, Kind: kindOf(id), Tags: d.Tags,
 			Size: info.Size(), Updated: info.ModTime().UTC().Format(time.RFC3339),
+			Excerpt: preview(d.Body, 200), Links: wikiLinks(d.Body),
 		})
 		return nil
 	})
@@ -145,8 +151,19 @@ func (k *KB) DeleteFile(id string) error {
 	return k.afterWrite()
 }
 
-// CreateDoc publie directement une fiche écrite par un humain.
-func (k *KB) CreateDoc(d Doc) (string, error) {
+// CreateDoc publie directement une fiche écrite par un humain, à la racine
+// de docs/.
+func (k *KB) CreateDoc(d Doc) (string, error) { return k.CreateDocIn("", d) }
+
+// CreateDocIn publie une fiche dans un dossier de docs/ (créé au besoin) :
+// « ringover » donne l'identifiant ringover/<nom>. Vide : à la racine.
+func (k *KB) CreateDocIn(dir string, d Doc) (string, error) {
+	dir = strings.Trim(strings.TrimSpace(dir), "/")
+	if dir != "" {
+		if err := checkID(dir); err != nil {
+			return "", err
+		}
+	}
 	d.Title, d.Body = strings.TrimSpace(d.Title), strings.TrimSpace(d.Body)
 	if d.Title == "" || d.Body == "" {
 		return "", fmt.Errorf("%w : une fiche a besoin d'un titre et d'un texte", ErrInvalid)
@@ -154,11 +171,52 @@ func (k *KB) CreateDoc(d Doc) (string, error) {
 	d.Tags, d.Aliases = clean(d.Tags), clean(d.Aliases)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	id, err := k.writeNewDoc(d)
+	id, err := k.writeNewDocIn(dir, d)
 	if err != nil {
 		return "", err
 	}
 	return id, k.afterWrite()
+}
+
+var wikiLink = regexp.MustCompile(`\[\[([^\]\n]+)\]\]`)
+
+// wikiLinks renvoie les cibles des [[liens]] du texte, sans doublon.
+func wikiLinks(body string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range wikiLink.FindAllStringSubmatch(body, -1) {
+		t := strings.TrimSpace(m[1])
+		if t, _, _ = strings.Cut(t, "|"); t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// preview renvoie le début du texte en une ligne, sans titres ni marques
+// Markdown courantes, coupé à n caractères au plus sur une fin de mot.
+func preview(body string, n int) string {
+	var parts []string
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "```") {
+			continue
+		}
+		line = strings.TrimLeft(line, "-*> ")
+		parts = append(parts, line)
+	}
+	s := wikiLink.ReplaceAllString(strings.Join(parts, " "), "$1")
+	s = strings.NewReplacer("**", "", "__", "", "`", "").Replace(s)
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	cut := string(r[:n])
+	if i := strings.LastIndexByte(cut, ' '); i > n/2 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ,;:") + "…"
 }
 
 // Memory est une mémoire à enregistrer.

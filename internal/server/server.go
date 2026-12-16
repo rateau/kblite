@@ -90,13 +90,17 @@ func Handler(k *kb.KB, version string) http.Handler {
 		reply(w, d, err)
 	})
 
+	// "dir" range la fiche dans un dossier de docs/ (créé au besoin).
 	api.HandleFunc("POST /api/docs", func(w http.ResponseWriter, r *http.Request) {
-		var in kb.Doc
+		var in struct {
+			kb.Doc
+			Dir string `json:"dir"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, `JSON attendu : {"title": "...", "body": "...", "tags": [...]}`, http.StatusBadRequest)
+			http.Error(w, `JSON attendu : {"title": "...", "body": "...", "tags": [...], "dir": "..."}`, http.StatusBadRequest)
 			return
 		}
-		id, err := k.CreateDoc(in)
+		id, err := k.CreateDocIn(in.Dir, in.Doc)
 		reply(w, map[string]string{"id": id}, err)
 	})
 
