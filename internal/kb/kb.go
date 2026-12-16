@@ -15,7 +15,7 @@ import (
 	"github.com/rateau/kblite/internal/vault"
 )
 
-// KB est le cœur : CLI, API REST, MCP et interface web n'en sont que des façades.
+// KB est le cœur : CLI, API REST et MCP n'en sont que des façades.
 //
 // Arborescence d'une base :
 //
@@ -66,7 +66,7 @@ lang: fr
 Deux façons :
 
 1. Écrire un fichier Markdown dans ` + "`docs/`" + ` avec un en-tête title, aliases, tags, lang et product, puis lancer ` + "`kb resync`" + `.
-2. Donner du texte brut (ticket, note, page) à ` + "`kb add`" + ` : l'agent en tire des fiches, vérifie les doublons et dépose ses propositions dans ` + "`inbox/`" + `, à valider avec ` + "`kb inbox`" + ` ou depuis l'interface web.
+2. Donner du texte brut (ticket, note, page) à ` + "`kb add`" + ` : l'agent en tire des fiches, vérifie les doublons et dépose ses propositions dans ` + "`inbox/`" + `, à valider avec ` + "`kb inbox`" + `.
 `
 
 // Init crée une base vide, en clair, dans root.

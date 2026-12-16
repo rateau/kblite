@@ -11,7 +11,7 @@ Your notes live as Markdown files you own. Claude, Cursor or any MCP client can 
 - **Memory that tracks change**: a new fact replaces the old one, which stays as history.
 - **Hybrid search**: keywords and meaning, in any language. Embeddings can run inside the binary, no API key needed.
 - **Curation agent**: turns tickets and notes into entries, catches duplicates, waits for your approval.
-- **CLI, REST API, MCP server and web UI.**
+- **CLI, REST API and MCP server.** No UI: [memor.to](https://memor.to) is the hosted app built on kblite.
 - **Optional encryption at rest**, post-quantum.
 - **Multi-tenant hosting**: one isolated base per customer.
 
@@ -40,7 +40,7 @@ kb init            # create a base (kb init -encrypt for an encrypted one)
 kb model pull      # optional: local embeddings, no API key
 kb setup           # connect it to Claude Desktop, Claude Code and Cursor
 kb doctor          # check that everything works
-kb serve           # web UI on http://127.0.0.1:8080
+kb serve           # REST API and MCP over HTTP on http://127.0.0.1:8080
 ```
 
 Then talk to your assistant: *"Remember that Orion runs on port 9443."*, *"Which port does Orion use?"*
@@ -113,7 +113,7 @@ Each customer gets their own subdomain, folder, index, token and encryption key.
 
 ## Limits
 
-- The CLI and web UI are in French for now.
+- CLI messages are in French for now.
 - The local embedding model is fast but less accurate than API models.
 - One token per base, no user accounts.
 

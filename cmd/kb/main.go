@@ -43,7 +43,7 @@ Usage : kb [-root dossier] <commande>
   inbox show <id>           affiche une proposition
   inbox approve <id>        publie (-answer "…" pour une question, -body fichier pour corriger)
   inbox reject <id>         rejette
-  serve                     interface web, API REST (/api) et MCP HTTP (/mcp)
+  serve                     API REST (/api) et MCP HTTP (/mcp)
   mcp                       serveur MCP sur stdio, pour Claude, Cursor…
 
   encrypt                   chiffre une base en clair (ou termine une migration)
@@ -231,7 +231,7 @@ func cmdAdd(ctx context.Context, k *kb.KB, args []string) error {
 	for _, d := range res.Duplicates {
 		fmt.Printf("%-9s %s (déjà couvert par %s)\n", "doublon", d.Title, d.Target)
 	}
-	fmt.Printf("\n%d proposition(s) à valider : kb inbox, ou l'interface web.\n", len(res.Items))
+	fmt.Printf("\n%d proposition(s) à valider : kb inbox.\n", len(res.Items))
 	return nil
 }
 

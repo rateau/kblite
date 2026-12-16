@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/subtle"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,10 +17,9 @@ import (
 	"github.com/rateau/kblite/internal/kb"
 )
 
-//go:embed web/index.html
-var indexHTML []byte
-
-// Handler expose l'API REST sous /api, le MCP sous /mcp et l'interface web sur /.
+// Handler expose l'API REST sous /api et le MCP sous /mcp. kblite n'a pas
+// d'interface : memor.to en est une, construite sur cette API. La racine
+// décrit simplement le service.
 func Handler(k *kb.KB, version string) http.Handler {
 	api := http.NewServeMux()
 
@@ -198,8 +196,7 @@ func Handler(k *kb.KB, version string) http.Handler {
 	root.Handle("/api/", auth(k.Cfg.Token, api))
 	root.Handle("/mcp", auth(k.Cfg.Token, mcpHandler))
 	root.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(indexHTML)
+		reply(w, map[string]string{"name": "kblite", "version": version, "id": k.Cfg.ID, "api": "/api", "mcp": "/mcp"}, nil)
 	})
 	return root
 }
@@ -240,7 +237,7 @@ func Background(ctx context.Context, k *kb.KB) {
 	}
 }
 
-// Serve démarre l'interface web, l'API et le MCP HTTP.
+// Serve démarre l'API REST et le MCP HTTP.
 func Serve(ctx context.Context, k *kb.KB, version string) error {
 	if k.Cfg.Token == "" && !loopback(k.Cfg.Listen) {
 		return fmt.Errorf("écoute sur %s sans token : définis \"token\" dans kb.json (ou KB_TOKEN)", k.Cfg.Listen)
@@ -257,7 +254,7 @@ func Serve(ctx context.Context, k *kb.KB, version string) error {
 	if k.Embedder != nil {
 		mode = "mots-clés + sens (" + k.Embedder.Model + ")"
 	}
-	log.Printf("kb sur http://%s  (interface web /, API /api, MCP /mcp), recherche : %s", k.Cfg.Listen, mode)
+	log.Printf("kb sur http://%s  (API /api, MCP /mcp), recherche : %s", k.Cfg.Listen, mode)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
