@@ -5,3 +5,4 @@ kb.db-*
 kb.keys
 *.key
 .env
+/build/

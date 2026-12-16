@@ -30,6 +30,16 @@ type Doc struct {
 	Product string   `json:"product,omitempty"`
 	Body    string   `json:"body"`
 
+	// Created est la date d'enregistrement d'une mémoire (RFC 3339).
+	Created string `json:"created,omitempty"`
+	// Une mémoire peut en remplacer d'autres : « Atul habite maintenant à
+	// Bangalore » remplace « Atul habite à Delhi ». La remplacée reste dans la
+	// base comme historique, avec SupersededBy et la date Superseded ; les
+	// recherches ne la renvoient plus, sauf si l'on demande l'historique.
+	Supersedes   []string `json:"supersedes,omitempty"`
+	SupersededBy string   `json:"superseded_by,omitempty"`
+	Superseded   string   `json:"superseded,omitempty"`
+
 	Extra [][2]string `json:"-"` // clés de frontmatter non gérées, dans l'ordre
 }
 
@@ -57,6 +67,14 @@ func ParseDoc(id string, data []byte) Doc {
 					d.Lang = unquote(val)
 				case "product":
 					d.Product = unquote(val)
+				case "created":
+					d.Created = unquote(val)
+				case "supersedes":
+					d.Supersedes = parseList(val)
+				case "superseded_by":
+					d.SupersededBy = unquote(val)
+				case "superseded":
+					d.Superseded = unquote(val)
 				default:
 					d.Extra = append(d.Extra, [2]string{key, val})
 				}
@@ -97,6 +115,18 @@ func (d Doc) Markdown() []byte {
 	}
 	if d.Product != "" {
 		fmt.Fprintf(&b, "product: %s\n", oneLine(d.Product))
+	}
+	if d.Created != "" {
+		fmt.Fprintf(&b, "created: %s\n", oneLine(d.Created))
+	}
+	if len(d.Supersedes) > 0 {
+		fmt.Fprintf(&b, "supersedes: %s\n", renderList(d.Supersedes))
+	}
+	if d.SupersededBy != "" {
+		fmt.Fprintf(&b, "superseded_by: %s\n", oneLine(d.SupersededBy))
+	}
+	if d.Superseded != "" {
+		fmt.Fprintf(&b, "superseded: %s\n", oneLine(d.Superseded))
 	}
 	for _, kv := range d.Extra {
 		fmt.Fprintf(&b, "%s: %s\n", kv[0], oneLine(kv[1]))

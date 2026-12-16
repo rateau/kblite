@@ -86,6 +86,7 @@ func (k *KB) Search(ctx context.Context, query string, f Filter, limit int) ([]H
 				continue
 			}
 			h.Title, h.Tags, h.Snippet = d.Title, d.Tags, excerpt(d.Body, 200)
+			h.SupersededBy = d.SupersededBy
 		}
 		hits = append(hits, *h)
 	}

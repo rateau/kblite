@@ -34,7 +34,11 @@ CREATE TABLE IF NOT EXISTS docs (
   body    TEXT NOT NULL,
   hash    TEXT NOT NULL,
   mtime   INTEGER NOT NULL,
-  size    INTEGER NOT NULL
+  size    INTEGER NOT NULL,
+  created       TEXT NOT NULL DEFAULT '',
+  supersedes    TEXT NOT NULL DEFAULT '',
+  superseded_by TEXT NOT NULL DEFAULT '',
+  superseded    TEXT NOT NULL DEFAULT ''
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
   id UNINDEXED, title, aliases, tags, body,
@@ -51,7 +55,41 @@ func OpenStore(path string, key []byte) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("création de l'index : %w", err)
 	}
+	if err := migrateDocs(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("mise à jour de l'index : %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrateDocs ajoute aux index d'avant la v0.10 les colonnes de l'historique
+// des mémoires, et force la relecture des fichiers pour les remplir. Les
+// vecteurs restent valides : l'empreinte relue sera la même.
+func migrateDocs(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('docs')`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		have[n] = true
+	}
+	rows.Close()
+	added := false
+	for _, c := range []string{"created", "supersedes", "superseded_by", "superseded"} {
+		if !have[c] {
+			if _, err := db.Exec(`ALTER TABLE docs ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			added = true
+		}
+	}
+	if added {
+		_, err = db.Exec(`UPDATE docs SET hash = '', mtime = 0`) // Resync relit un fichier dont la date a changé
+	}
+	return err
 }
 
 func (s *Store) Close() error {
@@ -187,12 +225,15 @@ func upsert(tx *sql.Tx, d Doc, hash string, mtime time.Time, size int64) error {
 		d.ID, d.Title, aliases, tags, d.Body); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO docs (id, title, aliases, tags, lang, product, body, hash, mtime, size)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.Exec(`INSERT INTO docs (id, title, aliases, tags, lang, product, body, hash, mtime, size,
+		  created, supersedes, superseded_by, superseded)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET title=excluded.title, aliases=excluded.aliases, tags=excluded.tags,
 		  lang=excluded.lang, product=excluded.product, body=excluded.body, hash=excluded.hash,
-		  mtime=excluded.mtime, size=excluded.size`,
-		d.ID, d.Title, aliases, tags, d.Lang, d.Product, d.Body, hash, mtime.UnixNano(), size)
+		  mtime=excluded.mtime, size=excluded.size, created=excluded.created, supersedes=excluded.supersedes,
+		  superseded_by=excluded.superseded_by, superseded=excluded.superseded`,
+		d.ID, d.Title, aliases, tags, d.Lang, d.Product, d.Body, hash, mtime.UnixNano(), size,
+		d.Created, strings.Join(d.Supersedes, ", "), d.SupersededBy, d.Superseded)
 	return err
 }
 
@@ -208,11 +249,15 @@ type Hit struct {
 	Similarity float32 `json:"similarity,omitempty"`
 	// Kind vaut "doc" pour une fiche, "memory" pour une mémoire.
 	Kind string `json:"kind"`
+	// SupersededBy : mémoire remplacée (historique), par celle-ci.
+	SupersededBy string `json:"superseded_by,omitempty"`
 }
 
 type Filter struct {
 	Lang, Product, Tag string
 	Kind               string // "doc" (fiches), "memory" (mémoires), ou vide pour tout
+	// History inclut les mémoires remplacées, écartées par défaut.
+	History bool
 }
 
 // Search fait une recherche BM25. Le titre pèse plus que les reformulations,
@@ -226,15 +271,16 @@ func (s *Store) Search(query string, f Filter, limit int) ([]Hit, error) {
 		limit = 10
 	}
 	rows, err := s.db.Query(`
-		SELECT d.id, d.title, d.tags, snippet(docs_fts, 4, '**', '**', '…', 24)
+		SELECT d.id, d.title, d.tags, snippet(docs_fts, 4, '**', '**', '…', 24), d.superseded_by
 		FROM docs_fts JOIN docs d ON d.id = docs_fts.id
 		WHERE docs_fts MATCH ?
 		  AND (? = '' OR d.lang = ?) AND (? = '' OR d.product = ?)
 		  AND (? = '' OR (', ' || d.tags || ', ') LIKE '%, ' || ? || ', %')
 		  AND (? = '' OR (CASE WHEN d.id LIKE 'memories/%' THEN 'memory' ELSE 'doc' END) = ?)
+		  AND (? OR d.superseded_by = '')
 		ORDER BY bm25(docs_fts, 0, 10.0, 5.0, 3.0, 1.0)
 		LIMIT ?`,
-		match, f.Lang, f.Lang, f.Product, f.Product, f.Tag, f.Tag, f.Kind, f.Kind, limit)
+		match, f.Lang, f.Lang, f.Product, f.Product, f.Tag, f.Tag, f.Kind, f.Kind, f.History, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +289,7 @@ func (s *Store) Search(query string, f Filter, limit int) ([]Hit, error) {
 	for rows.Next() {
 		var h Hit
 		var tags string
-		if err := rows.Scan(&h.ID, &h.Title, &tags, &h.Snippet); err != nil {
+		if err := rows.Scan(&h.ID, &h.Title, &tags, &h.Snippet, &h.SupersededBy); err != nil {
 			return nil, err
 		}
 		h.Tags, h.Kind = splitList(tags), kindOf(h.ID)
@@ -275,13 +321,14 @@ func ftsQuery(q string) string {
 
 func (s *Store) Get(id string) (Doc, bool, error) {
 	var d Doc
-	var aliases, tags string
-	err := s.db.QueryRow(`SELECT id, title, aliases, tags, lang, product, body FROM docs WHERE id = ?`, id).
-		Scan(&d.ID, &d.Title, &aliases, &tags, &d.Lang, &d.Product, &d.Body)
+	var aliases, tags, supersedes string
+	err := s.db.QueryRow(`SELECT id, title, aliases, tags, lang, product, body, created, supersedes, superseded_by, superseded
+		FROM docs WHERE id = ?`, id).
+		Scan(&d.ID, &d.Title, &aliases, &tags, &d.Lang, &d.Product, &d.Body, &d.Created, &supersedes, &d.SupersededBy, &d.Superseded)
 	if err == sql.ErrNoRows {
 		return d, false, nil
 	}
-	d.Aliases, d.Tags = splitList(aliases), splitList(tags)
+	d.Aliases, d.Tags, d.Supersedes = splitList(aliases), splitList(tags), splitList(supersedes)
 	return d, err == nil, err
 }
 
@@ -291,8 +338,9 @@ func (s *Store) List(f Filter) ([]Hit, error) {
 		WHERE (? = '' OR lang = ?) AND (? = '' OR product = ?)
 		  AND (? = '' OR (', ' || tags || ', ') LIKE '%, ' || ? || ', %')
 		  AND (? = '' OR (CASE WHEN id LIKE 'memories/%' THEN 'memory' ELSE 'doc' END) = ?)
+		  AND (? OR superseded_by = '')
 		ORDER BY id`,
-		f.Lang, f.Lang, f.Product, f.Product, f.Tag, f.Tag, f.Kind, f.Kind)
+		f.Lang, f.Lang, f.Product, f.Product, f.Tag, f.Tag, f.Kind, f.Kind, f.History)
 	if err != nil {
 		return nil, err
 	}

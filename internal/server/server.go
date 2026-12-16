@@ -104,16 +104,17 @@ func Handler(k *kb.KB, version string) http.Handler {
 
 	api.HandleFunc("POST /api/memories", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Text  string   `json:"text"`
-			Title string   `json:"title"`
-			Tags  []string `json:"tags"`
+			Text     string   `json:"text"`
+			Title    string   `json:"title"`
+			Tags     []string `json:"tags"`
+			Replaces []string `json:"replaces"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, `JSON attendu : {"text": "...", "title": "...", "tags": [...]}`, http.StatusBadRequest)
+			http.Error(w, `JSON attendu : {"text": "...", "title": "...", "tags": [...], "replaces": [...]}`, http.StatusBadRequest)
 			return
 		}
-		id, existed, err := k.Remember(in.Text, in.Title, in.Tags, "web")
-		reply(w, map[string]any{"id": id, "existed": existed}, err)
+		res, err := k.Remember(r.Context(), kb.Memory{Text: in.Text, Title: in.Title, Tags: in.Tags, Source: "web", Replaces: in.Replaces})
+		reply(w, res, err)
 	})
 
 	// Fichiers bruts de docs/, en-tête compris.
@@ -279,7 +280,8 @@ func auth(token string, next http.Handler) http.Handler {
 
 func filter(r *http.Request) kb.Filter {
 	q := r.URL.Query()
-	return kb.Filter{Lang: q.Get("lang"), Product: q.Get("product"), Tag: q.Get("tag"), Kind: q.Get("kind")}
+	return kb.Filter{Lang: q.Get("lang"), Product: q.Get("product"), Tag: q.Get("tag"), Kind: q.Get("kind"),
+		History: q.Get("history") == "1" || q.Get("history") == "true"}
 }
 
 func reply(w http.ResponseWriter, v any, err error) {

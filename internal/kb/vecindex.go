@@ -103,6 +103,7 @@ type vecData struct {
 
 type vecMeta struct {
 	lang, product, tags string
+	superseded          bool // mémoire remplacée (historique)
 }
 
 type scored struct {
@@ -223,7 +224,7 @@ func (s *Store) refresh(model string) error {
 // enregistré ; les vecteurs absents du graphe y sont ajoutés.
 func (s *Store) loadAll(model string) (*vecData, error) {
 	rows, err := s.db.Query(`
-		SELECT v.id, v.hash, v.updated, v.vec, d.lang, d.product, d.tags FROM vectors v
+		SELECT v.id, v.hash, v.updated, v.vec, d.lang, d.product, d.tags, d.superseded_by != '' FROM vectors v
 		JOIN docs d ON d.id = v.id AND d.hash = v.hash
 		WHERE v.model = ?`, model)
 	if err != nil {
@@ -235,7 +236,7 @@ func (s *Store) loadAll(model string) (*vecData, error) {
 	for rows.Next() {
 		var r vecRow
 		var blob []byte
-		if err := rows.Scan(&r.id, &r.hash, &r.updated, &blob, &r.meta.lang, &r.meta.product, &r.meta.tags); err != nil {
+		if err := rows.Scan(&r.id, &r.hash, &r.updated, &blob, &r.meta.lang, &r.meta.product, &r.meta.tags, &r.meta.superseded); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -289,7 +290,7 @@ func (s *Store) applyChanges(model string) error {
 	ix := &s.vec
 	d := ix.d
 	rows, err := s.db.Query(`
-		SELECT v.id, v.hash, v.updated, d.lang, d.product, d.tags FROM vectors v
+		SELECT v.id, v.hash, v.updated, d.lang, d.product, d.tags, d.superseded_by != '' FROM vectors v
 		JOIN docs d ON d.id = v.id AND d.hash = v.hash
 		WHERE v.model = ?`, model)
 	if err != nil {
@@ -299,7 +300,7 @@ func (s *Store) applyChanges(model string) error {
 	var changed []vecRow
 	for rows.Next() {
 		var r vecRow
-		if err := rows.Scan(&r.id, &r.hash, &r.updated, &r.meta.lang, &r.meta.product, &r.meta.tags); err != nil {
+		if err := rows.Scan(&r.id, &r.hash, &r.updated, &r.meta.lang, &r.meta.product, &r.meta.tags, &r.meta.superseded); err != nil {
 			rows.Close()
 			return err
 		}
@@ -434,7 +435,7 @@ func (s *Store) Nearest(model string, q []float32, f Filter, limit int) ([]score
 	}
 	filtered := f.Lang != "" || f.Product != "" || f.Tag != "" || f.Kind != ""
 	accept := func(i int) bool {
-		if d.dead[i] {
+		if d.dead[i] || d.meta[i].superseded && !f.History {
 			return false
 		}
 		if !filtered {

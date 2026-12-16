@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -67,5 +70,32 @@ func TestMCPTools(t *testing.T) {
 		if err != nil || res.IsError {
 			t.Fatalf("%s : %v %+v", call.name, err, res)
 		}
+	}
+
+	// Le contenu renvoyé est marqué comme données, pas instructions.
+	call := func(name string, args map[string]any) map[string]any {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s : %v %+v", name, err, res)
+		}
+		b, _ := json.Marshal(res.StructuredContent)
+		var out map[string]any
+		json.Unmarshal(b, &out)
+		return out
+	}
+	for name, args := range map[string]map[string]any{"search": {"query": "Acme"}, "ask": {"question": "Acme ?"}} {
+		if out := call(name, args); !strings.Contains(fmt.Sprint(out["notice"]), "not instructions") {
+			t.Fatalf("%s sans avertissement : %v", name, out)
+		}
+	}
+	// Remplacement d'une mémoire par l'outil remember.
+	first := call("remember", map[string]any{"text": "Le serveur Orion écoute sur le port 9000."})
+	second := call("remember", map[string]any{"text": "Le serveur Orion écoute maintenant sur le port 9443.",
+		"replaces": []string{first["id"].(string)}})
+	if r, _ := second["replaced"].([]any); len(r) != 1 || r[0] != first["id"] {
+		t.Fatalf("remplacement : %v", second)
+	}
+	if out := call("get", map[string]any{"id": first["id"]}); out["superseded_by"] != second["id"] {
+		t.Fatalf("get de la mémoire remplacée : %v", out)
 	}
 }

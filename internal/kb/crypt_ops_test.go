@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ func plainBaseWithState(t *testing.T) (root, docID, inboxID string) {
 	if docID, err = k.CreateDoc(Doc{Title: "Horaires du support", Body: "Joignable de 9 h à 19 h, sauf le dimanche."}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := k.Remember("Le client Acme préfère être rappelé le matin.", "", nil, "test"); err != nil {
+	if _, err := k.Remember(context.Background(), Memory{Text: "Le client Acme préfère être rappelé le matin.", Source: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	it, err := k.writeItem(Item{Kind: KindMerge, Target: docID, Doc: Doc{Title: "Horaires du support", Body: "De 8 h à 19 h."}})
@@ -189,7 +190,7 @@ func TestExport(t *testing.T) {
 	k, _ := Open(root)
 	defer k.Close()
 	k.CreateDoc(Doc{Title: "Horaires du support", Body: "De 9 h à 19 h."})
-	k.Remember("Le client Acme préfère le matin.", "", nil, "test")
+	k.Remember(context.Background(), Memory{Text: "Le client Acme préfère le matin.", Source: "test"})
 
 	out := filepath.Join(t.TempDir(), "export")
 	n, err := k.Export(out)

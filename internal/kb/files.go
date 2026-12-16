@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/rateau/kblite/internal/agent"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -159,29 +161,69 @@ func (k *KB) CreateDoc(d Doc) (string, error) {
 	return id, k.afterWrite()
 }
 
-// Remember enregistre une mémoire. Une mémoire au texte identique à une
-// mémoire existante n'est pas réécrite : on renvoie l'existante.
-func (k *KB) Remember(text, title string, tags []string, source string) (id string, existed bool, err error) {
-	text = strings.TrimSpace(text)
+// Memory est une mémoire à enregistrer.
+type Memory struct {
+	Text   string
+	Title  string
+	Tags   []string
+	Source string
+	// Replaces liste les mémoires que celle-ci rend caduques (« habite
+	// maintenant à… »). Vide : kblite les cherche lui-même si un modèle est
+	// configuré.
+	Replaces []string
+}
+
+// RememberResult dit ce que Remember a fait.
+type RememberResult struct {
+	ID string `json:"id"`
+	// Existed : la mémoire existait déjà (même texte, ou même information
+	// selon le modèle) ; rien n'a été écrit.
+	Existed bool `json:"existed"`
+	// Replaced : mémoires passées dans l'historique, remplacées par celle-ci.
+	Replaced []string `json:"replaced,omitempty"`
+}
+
+// Remember enregistre une mémoire. Une mémoire déjà connue n'est pas
+// réécrite. Une mémoire qui en remplace d'autres les fait passer dans
+// l'historique : elles restent lisibles et consultables, mais les recherches
+// ne les renvoient plus par défaut.
+func (k *KB) Remember(ctx context.Context, m Memory) (RememberResult, error) {
+	text := strings.TrimSpace(m.Text)
 	if text == "" {
-		return "", false, fmt.Errorf("%w : mémoire vide", ErrInvalid)
+		return RememberResult{}, fmt.Errorf("%w : mémoire vide", ErrInvalid)
 	}
 	if len(text) > maxFileSize/4 {
-		return "", false, fmt.Errorf("%w : une mémoire tient en quelques phrases ; pour un texte long, créez une fiche", ErrInvalid)
+		return RememberResult{}, fmt.Errorf("%w : une mémoire tient en quelques phrases ; pour un texte long, créez une fiche", ErrInvalid)
 	}
-	title = strings.TrimSpace(title)
+	title := strings.TrimSpace(m.Title)
 	if title == "" {
 		title = summaryTitle(text)
+	}
+	replaces := clean(m.Replaces)
+	for _, id := range replaces {
+		if err := k.checkReplaceable(id); err != nil {
+			return RememberResult{}, err
+		}
+	}
+
+	// Sans indication de l'appelant, le modèle compare la nouvelle mémoire aux
+	// plus proches : même information (rien à écrire) ou fait mis à jour.
+	if len(replaces) == 0 && k.Agent != nil {
+		if dup, rep := k.detectSupersede(ctx, text); dup != "" {
+			return RememberResult{ID: dup, Existed: true}, nil
+		} else {
+			replaces = rep
+		}
 	}
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	dir := filepath.Join(k.DocsDir(), memoriesDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", false, err
+		return RememberResult{}, err
 	}
 	if id, ok := k.findMemory(dir, text); ok {
-		return id, true, nil
+		return RememberResult{ID: id, Existed: true}, nil
 	}
 
 	now := time.Now().UTC()
@@ -193,15 +235,100 @@ func (k *KB) Remember(text, title string, tags []string, source string) (id stri
 		}
 		name = fmt.Sprintf("%s-%d", base, i)
 	}
-	d := Doc{Title: title, Tags: clean(tags), Body: text}
-	d.Extra = [][2]string{{"created", now.Format(time.RFC3339)}}
-	if source != "" {
-		d.Extra = append(d.Extra, [2]string{"source", source})
+	id := memoriesDir + "/" + name
+	d := Doc{Title: title, Tags: clean(m.Tags), Body: text, Created: now.Format(time.RFC3339), Supersedes: replaces}
+	if m.Source != "" {
+		d.Extra = [][2]string{{"source", m.Source}}
 	}
 	if err := k.Box.WriteFile(filepath.Join(dir, name+".md"), d.Markdown(), 0o644); err != nil {
-		return "", false, err
+		return RememberResult{}, err
 	}
-	return memoriesDir + "/" + name, false, k.afterWrite()
+	res := RememberResult{ID: id}
+	for _, old := range replaces {
+		if err := k.markSuperseded(old, id, now); err != nil {
+			return res, err
+		}
+		res.Replaced = append(res.Replaced, old)
+	}
+	return res, k.afterWrite()
+}
+
+// checkReplaceable vérifie qu'une mémoire peut être remplacée.
+func (k *KB) checkReplaceable(id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	if kindOf(id) != KindMemory {
+		return fmt.Errorf("%w : %s n'est pas une mémoire ; seules les mémoires se remplacent", ErrInvalid, id)
+	}
+	d, ok, err := k.Store.Get(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w : mémoire %s introuvable", ErrNotFound, id)
+	}
+	if d.SupersededBy != "" {
+		return fmt.Errorf("%w : %s est déjà remplacée par %s", ErrInvalid, id, d.SupersededBy)
+	}
+	return nil
+}
+
+// markSuperseded passe une mémoire dans l'historique ; appelé sous k.mu.
+func (k *KB) markSuperseded(id, by string, at time.Time) error {
+	path := filepath.Join(k.DocsDir(), filepath.FromSlash(id)+".md")
+	data, err := k.Box.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	d := ParseDoc(id, data)
+	d.SupersededBy, d.Superseded = by, at.Format(time.RFC3339)
+	return k.Box.WriteFile(path, d.Markdown(), 0o644)
+}
+
+// detectSupersede demande au modèle si text redit une mémoire existante
+// (renvoie son identifiant) ou en rend certaines caduques. En cas d'erreur
+// du modèle, la mémoire est simplement ajoutée.
+func (k *KB) detectSupersede(ctx context.Context, text string) (duplicate string, replaces []string) {
+	hits, err := k.Search(ctx, text, Filter{Kind: KindMemory}, 6)
+	if err != nil || len(hits) == 0 {
+		return "", nil
+	}
+	var cands []agent.Passage
+	var ids []string
+	for _, h := range hits {
+		d, ok, err := k.Store.Get(h.ID)
+		if err != nil || !ok {
+			continue
+		}
+		cands = append(cands, agent.Passage{Title: d.Title, Body: d.Body, Note: dateOf(d.Created)})
+		ids = append(ids, d.ID)
+	}
+	if len(cands) == 0 {
+		return "", nil
+	}
+	r, err := k.Agent.Supersede(ctx, text, cands)
+	if err != nil {
+		log.Printf("détection des mémoires remplacées indisponible : %v", err)
+		return "", nil
+	}
+	if r.DuplicateOf > 0 {
+		return ids[r.DuplicateOf-1], nil
+	}
+	for _, n := range r.Replaces {
+		if k.checkReplaceable(ids[n-1]) == nil {
+			replaces = append(replaces, ids[n-1])
+		}
+	}
+	return "", replaces
+}
+
+// dateOf garde la date (AAAA-MM-JJ) d'un horodatage RFC 3339.
+func dateOf(ts string) string {
+	if len(ts) >= 10 {
+		return ts[:10]
+	}
+	return ts
 }
 
 func (k *KB) findMemory(dir, text string) (string, bool) {
@@ -216,7 +343,10 @@ func (k *KB) findMemory(dir, text string) (string, bool) {
 			continue
 		}
 		id := memoriesDir + "/" + strings.TrimSuffix(e.Name(), ".md")
-		if sha256.Sum256([]byte(normalizeSpace(ParseDoc(id, data).Body))) == want {
+		d := ParseDoc(id, data)
+		// Une mémoire remplacée ne compte pas : redire un ancien fait (« Atul
+		// habite de nouveau à Delhi ») en fait une mémoire actuelle.
+		if d.SupersededBy == "" && sha256.Sum256([]byte(normalizeSpace(d.Body))) == want {
 			return id, true
 		}
 	}

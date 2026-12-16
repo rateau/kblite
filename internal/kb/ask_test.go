@@ -15,8 +15,11 @@ import (
 // answerLLM imite le modèle qui rédige : il cite l'entrée 1 (et une entrée
 // inexistante, qui doit disparaître), ou dit ne pas savoir si la question
 // parle de fusée.
+var calls atomic.Int32 // appels au faux modèle
+
 func answerLLM(t *testing.T, down *atomic.Bool, seen *atomic.Value) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		if down.Load() {
 			http.Error(w, "panne", http.StatusBadGateway)
 			return
@@ -76,9 +79,9 @@ func TestAsk(t *testing.T) {
 		t.Fatal("le texte des fiches n'est pas donné au modèle")
 	}
 
-	// La base n'a pas la réponse : pas de source, et la question compte
-	// comme une recherche sans réponse.
-	a, err = k.Ask(ctx, "Comment résilier le contrat de ma fusée ?", SourceAPI, Filter{})
+	// Le modèle lit les fiches et dit que la réponse n'y est pas : pas de
+	// source, et la question compte comme une recherche sans réponse.
+	a, err = k.Ask(ctx, "Comment résilier mon abonnement de fusée ?", SourceAPI, Filter{})
 	if err != nil || a.Found || len(a.Sources) != 0 || a.Mode != "llm" {
 		t.Fatalf("sans réponse : %+v %v", a, err)
 	}
@@ -86,6 +89,17 @@ func TestAsk(t *testing.T) {
 	k.Store.db.QueryRow(`SELECT hits FROM queries WHERE q LIKE '%fusée%'`).Scan(&hits)
 	if hits != 0 {
 		t.Fatalf("question sans réponse journalisée avec %d résultat(s)", hits)
+	}
+
+	// Rien de pertinent (un mot sur trois en commun) : réponse « pas dans la
+	// base » sans appeler le modèle.
+	before := calls.Load()
+	a, err = k.Ask(ctx, "Comment résilier le contrat de ma fusée ?", SourceAPI, Filter{})
+	if err != nil || a.Found || a.Mode != "abstain" || len(a.Sources) != 0 || calls.Load() != before {
+		t.Fatalf("abstention : %+v %v, %d appel(s) au modèle", a, err, calls.Load()-before)
+	}
+	if a, _ := k.Ask(ctx, "recette du gâteau au chocolat", SourceAPI, Filter{}); a.Mode != "abstain" || calls.Load() != before {
+		t.Fatalf("hors sujet : %+v", a)
 	}
 
 	// Modèle en panne : repli sur la meilleure fiche, avec un avertissement.

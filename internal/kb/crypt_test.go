@@ -74,7 +74,8 @@ func TestEncryptedBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	memID, _, err := k.Remember("Le client Acme préfère être rappelé le matin.", "", nil, "test")
+	memRes, err := k.Remember(context.Background(), Memory{Text: "Le client Acme préfère être rappelé le matin.", Source: "test"})
+	memID := memRes.ID
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestEncryptedIndexTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ { // assez de données pour remplir plusieurs pages
-		k.Remember(strings.Repeat("note numéro ", 30)+string(rune('a'+i%26))+strings.Repeat("x", i), "", nil, "test")
+		k.Remember(context.Background(), Memory{Text: strings.Repeat("note numéro ", 30) + string(rune('a'+i%26)) + strings.Repeat("x", i), Source: "test"})
 	}
 	k.Close()
 

@@ -1,39 +1,91 @@
+<p align="center">
+  <a href="https://github.com/rateau/kblite/actions/workflows/ci.yml"><img src="https://github.com/rateau/kblite/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/go-1.26%2B-00ADD8" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/cgo-none-8b5cf6" alt="No cgo">
+  <img src="https://img.shields.io/badge/encryption-post--quantum-10b981" alt="Post-quantum encryption">
+  <img src="https://img.shields.io/badge/license-MIT-64748b" alt="MIT license">
+</p>
+
 # kblite
 
-Une base de connaissances pour les humains et les agents, dans un seul binaire (`kb`).
+**A knowledge base and long-term memory for humans and AI agents, in a single binary.**
 
-- Les fiches sont des fichiers Markdown dans `docs/` : lisibles, éditables, versionnables dans Git.
-- Un agent (n'importe quel LLM compatible OpenAI) transforme du texte brut — tickets, notes, pages — en fiches, écarte les doublons, prépare les fusions et pose des questions quand une information manque.
-- Rien n'est publié par l'agent sans validation humaine : ses propositions attendent dans `inbox/`.
-- Des mémoires : des notes courtes, un fait chacune, que vous ou vos agents enregistrez directement et qui se cherchent comme le reste.
-- Recherche hybride : par mots-clés (BM25, insensible aux accents) et par le sens. « Quand joindre l'assistance ? » trouve la fiche sur les horaires du support sans un seul mot en commun. Le sens se calcule dans le binaire, sans service externe ni GPU, ou par l'API de votre choix.
-- Posez une question, recevez la meilleure réponse : rédigée uniquement à partir de vos fiches, avec ses sources, ou « la base ne contient pas la réponse » plutôt qu'une invention.
-- Quatre façades sur le même cœur : CLI, API REST, serveur MCP, petite interface web.
-- Un serveur peut héberger des milliers de bases, une par client, séparées en tout : dossier, index, token et clé de chiffrement.
-- Chiffrement au repos en option : index et fichiers chiffrés, clés enveloppées en post-quantique (ML-KEM-768 + X25519), partage et rotation des clés.
+Your notes, answers and decisions live as Markdown files you own. Claude, Cursor or any MCP client can search them, answer from them with sources, and save new facts on their own. It runs on a laptop or a small server, with no GPU, no external database, and optionally no API key at all.
 
-Go pur, sans cgo : `go build` donne un binaire statique qui tourne tel quel sur Linux, macOS et Windows, et la cross-compilation se fait en une ligne (`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o kb ./cmd/kb`).
+- **Ask, get the best answer.** A written answer drawn only from your entries, with its sources, or *"the base does not contain the answer"* instead of a made-up one. When nothing relevant is found, kblite says so locally, without calling a model: 0 tokens spent.
+- **Memory that knows what changed.** Save "Atul lives in Delhi", later "Atul now lives in Bangalore": the old fact moves to history. Ask where Atul lives, you get Bangalore; ask where he lived before, you get Delhi. Works in any language.
+- **Hybrid search.** Keywords (BM25, accent-insensitive) and meaning, fused. "When can I reach support?" finds the entry on support hours without a word in common. Meaning is computed **inside the binary** (multilingual model, no network) or by the API of your choice.
+- **An agent that curates.** Paste tickets, notes or pages: an LLM turns them into entries, catches duplicates, drafts merges, and asks a human when information is missing. Nothing is published without validation.
+- **Four interfaces, one core.** CLI, REST API, MCP server (stdio and HTTP), and a small web UI.
+- **Encrypted at rest, post-quantum.** Index and files encrypted, data keys wrapped with ML-KEM-768 + X25519; key sharing, revocation and rotation.
+- **Multi-tenant hosting.** One server can host thousands of bases, one per customer, each with its own folder, index, token and encryption key.
+- **Scales.** Vectors compressed to int8 and an automatic HNSW index: 50,000 entries searched in 2 ms with 79 MB of vectors.
 
-## Démarrer
+Pure Go, no cgo: one static binary for Linux, macOS and Windows.
 
-Go 1.26 ou plus récent.
+```mermaid
+flowchart LR
+    A["Claude / Cursor / any MCP client"] -->|ask · search · remember| K["kblite (your machine)"]
+    U["You: web UI, CLI, API"] --> K
+    K --> F[("docs/*.md<br/>your files")]
+    K -->|nothing relevant| N["'Not in the base'<br/>0 tokens"]
+    K -->|relevant entries only| L["LLM writes the answer<br/>with sources"]
+```
+
+## Install
+
+**macOS / Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rateau/kblite/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/rateau/kblite/main/install.ps1 | iex
+```
+
+The scripts download the latest release for your system, check its SHA-256 checksum, and install `kb`. Or download an archive from the [releases](https://github.com/rateau/kblite/releases), or build from source (Go 1.26+):
 
 ```sh
 git clone https://github.com/rateau/kblite && cd kblite
 go mod tidy
 CGO_ENABLED=0 go build -o kb ./cmd/kb
-
-mkdir ma-base && cd ma-base
-kb init
-kb ask comment ajouter une fiche
-kb serve            # http://127.0.0.1:8080
 ```
 
-Sans aucun modèle configuré, tout fonctionne sauf l'agent et la recherche par le sens : recherche par mots-clés, lecture, et ajout de fiches à la main dans `docs/` (puis `kb resync`, ou attendre 10 s si `kb serve` ou `kb mcp` tourne).
+## Get started
 
-## Configurer l'agent et la recherche par le sens
+```sh
+mkdir my-kb && cd my-kb
+kb init            # create a base here (kb init -encrypt for an encrypted one)
+kb model pull      # optional: local embeddings, ~500 MB, no API key
+kb setup           # connect it to Claude Desktop, Claude Code and Cursor
+kb doctor          # check everything
+kb serve           # web UI on http://127.0.0.1:8080
+```
 
-`kb.json`, créé par `kb init` :
+`kb setup` adds the MCP server to the apps it finds and writes short rules into `~/.claude/CLAUDE.md` and Cursor's rules, so the agent checks the base before answering and saves durable facts on its own. Existing configuration is kept (a `.bak` copy is made); `-dry-run` shows what would change, `-no-rules` skips the rules. Restart the apps afterwards.
+
+Then just talk to your assistant:
+
+- *"Remember: Project Orion's server runs on port 9000."*
+- *"Orion's server now runs on port 9443."* (the old fact goes to history)
+- *"Which port does Orion use? Which one did it use before?"*
+
+### Or ask your AI to set it up
+
+```text
+Install kblite with `curl -fsSL https://raw.githubusercontent.com/rateau/kblite/main/install.sh | sh`,
+create a knowledge base with `mkdir -p ~/kb && cd ~/kb && kb init`, run `kb model pull`, set
+"embed": {"model": "local"} in ~/kb/kb.json, then run `kb setup` and `kb doctor` in ~/kb and tell me the result.
+```
+
+Without any model configured, everything works except the curating agent, written answers and search by meaning: keyword search, reading, and adding entries by hand in `docs/` (then `kb resync`, or wait 10 s if `kb serve` or `kb mcp` is running).
+
+## Configure models
+
+`kb.json`, created by `kb init`:
 
 ```json
 {
@@ -53,327 +105,337 @@ Sans aucun modèle configuré, tout fonctionne sauf l'agent et la recherche par 
 }
 ```
 
-`id` identifie la base. `kb init` le tire au hasard ; il ne sert à rien en local, mais c'est l'adresse de la base en version hébergée (voir plus bas), et il la suit quand on passe de l'une à l'autre.
+`id` identifies the base. It is random and useless locally, but it is the base's address in hosted mode (see below) and follows it from one to the other.
 
-`llm` sert à l'agent, `embed` à la recherche par le sens. Les deux sont indépendants : on peut activer l'un sans l'autre. `embed.base_url` et `embed.api_key` reprennent ceux de `llm` s'ils sont vides, il suffit donc souvent de renseigner `embed.model`.
+`llm` powers the agent and written answers, `embed` search by meaning. They are independent. `embed.base_url` and `embed.api_key` fall back to those of `llm`, so setting `embed.model` is often enough.
 
-Tout fournisseur compatible OpenAI convient, par exemple Mistral (hébergé dans l'UE) : `"base_url": "https://api.mistral.ai/v1"` avec un modèle Mistral, ou votre propre serveur vLLM. L'agent n'utilise que `/chat/completions` avec une sortie JSON, la recherche par le sens que `/embeddings`.
+Any OpenAI-compatible provider works, for example Mistral (hosted in the EU, `"base_url": "https://api.mistral.ai/v1"`) or your own vLLM server. The agent only uses `/chat/completions` with JSON output, search by meaning only `/embeddings`.
 
-### Recherche par le sens, sans service externe
+Environment variables override the file, so secrets stay out of it: `KB_LLM_API_KEY`, `KB_LLM_MODEL`, `KB_LLM_BASE_URL`, `KB_EMBED_API_KEY`, `KB_EMBED_MODEL`, `KB_EMBED_BASE_URL`, `KB_TOKEN`. Apps launched from the desktop do not see your shell variables: put settings in `kb.json`, or run `kb setup -env` to copy the `KB_*` variables into the apps' MCP configuration.
+
+`token` protects the API, HTTP MCP and web UI. `kb serve` refuses to listen beyond localhost without a token.
+
+### Search by meaning, without any service
 
 ```sh
-kb model pull                      # une fois : ~500 Mo, dans ~/.cache/kblite/models
+kb model pull          # once: ~500 MB into ~/.cache/kblite/models
 ```
 
-puis dans `kb.json` : `"embed": {"model": "local"}`.
+then in `kb.json`: `"embed": {"model": "local"}`.
 
-Le binaire calcule alors lui-même les vecteurs, avec [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M) (MinishLab, licence MIT) : 101 langues, 256 dimensions, distillé de BAAI/bge-m3. C'est un modèle statique : chaque token a son vecteur, celui d'un texte est leur moyenne. Une fiche de 500 caractères s'encode en moins d'un dixième de milliseconde sur un cœur, sans GPU ni réseau, et le fichier du modèle est projeté en mémoire : seules les lignes des tokens rencontrés sont lues.
+The binary then computes vectors itself with [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M) (MinishLab, MIT license): 101 languages, 256 dimensions, distilled from BAAI/bge-m3. It is a static model: every token has a vector and a text's vector is their average. A 500-character entry is encoded in under 0.1 ms on one core, with no GPU and no network, and the model file is memory-mapped: only the rows of tokens actually seen are read.
 
-Contrepartie : un modèle statique ne lit pas l'ordre des mots. Sa qualité est un cran sous celle d'un modèle transformer servi par une API (selon ses auteurs, environ 91 % de LaBSE sur le banc multilingue MMTEB). La recherche hybride compense en partie : les mots-clés restent là pour les termes exacts.
+The trade-off: a static model ignores word order. Its quality is a notch below a transformer model served by an API (about 91% of LaBSE on the multilingual MMTEB benchmark, according to its authors). Hybrid search makes up for part of it: keywords still catch exact terms.
 
-Autres modèles Model2Vec : `kb model pull auteur/nom` puis `"model": "local:auteur/nom"`, ou `"model": "local:/chemin/du/dossier"`. `KB_MODELS_DIR` change le dossier des modèles, `HF_ENDPOINT` pointe vers un miroir de Hugging Face, `HF_TOKEN` donne accès à un modèle privé. En mode hébergé, toutes les bases partagent le même modèle chargé une fois.
+Other Model2Vec models: `kb model pull author/name` then `"model": "local:author/name"`, or `"model": "local:/path/to/folder"`. `KB_MODELS_DIR` changes the models folder, `HF_ENDPOINT` points to a Hugging Face mirror, `HF_TOKEN` gives access to a private model. In hosted mode, all bases share one loaded model.
 
-Le découpage en tokens (tokenizer.json de Hugging Face : WordPiece et Unigram, normalisations BERT et SentencePiece) est réécrit en Go et vérifié contre la bibliothèque de référence : mêmes tokens et mêmes vecteurs à 10⁻⁵ près, sur des textes choisis pour piéger (accents, ponctuation, emoji composés, chinois, japonais, coréen, caractères de contrôle, pleine chasse, tokens spéciaux écrits en clair, textes de plusieurs milliers de mots). Les tokenizers BPE ne sont pas pris en charge : un tel modèle est refusé au chargement plutôt que mal découpé.
+Tokenization (Hugging Face `tokenizer.json`: WordPiece and Unigram, BERT and SentencePiece normalization) is rewritten in Go and checked against the reference library: same tokens and same vectors to 10⁻⁵, on texts chosen to be tricky (accents, punctuation, composed emoji, Chinese, Japanese, Korean, control characters, full-width forms, special tokens written out, texts of several thousand words). BPE tokenizers are not supported: such a model is refused at load time rather than tokenized wrongly.
 
-### Par un service
-
-
-Pour ne pas écrire de secret dans le fichier, les variables d'environnement l'emportent : `KB_LLM_API_KEY`, `KB_LLM_MODEL`, `KB_LLM_BASE_URL`, `KB_EMBED_API_KEY`, `KB_EMBED_MODEL`, `KB_EMBED_BASE_URL`, `KB_TOKEN`.
-
-`token` protège l'API, le MCP HTTP et l'interface web. `kb serve` refuse d'écouter ailleurs qu'en local sans token.
-
-## Format d'une fiche
+## Entry format
 
 ```markdown
 ---
-title: Comment résilier mon abonnement ?
-aliases: [annuler mon contrat, mettre fin à l'abonnement]
-tags: [facturation]
-lang: fr
+title: How do I cancel my subscription?
+aliases: [end my contract, stop my plan]
+tags: [billing]
+lang: en
 product: talk
 ---
 
-Depuis l'espace client, rubrique Abonnement, ou par courrier avec un préavis d'un mois.
+From the customer area, Subscription section, or by mail with one month's notice.
 ```
 
-Une fiche répond à une question. `title` est la question telle qu'on la pose, `aliases` les autres façons de la poser : c'est ce qui permet à une recherche par mots-clés de trouver la fiche même formulée autrement. Le frontmatter n'accepte que `clé: valeur` et `clé: [a, b]` ; les clés inconnues sont conservées.
+An entry answers one question. `title` is the question as people ask it, `aliases` other ways to ask it: that is what lets keyword search find the entry when it is phrased differently. Front matter only accepts `key: value` and `key: [a, b]`; unknown keys are kept.
 
-`kb.db` n'est qu'un index : on peut le supprimer, il se reconstruit.
+Memories live in `docs/memories/`, one fact each, with `created`, and when replaced, `superseded_by` and `superseded` (the new memory lists `supersedes`).
 
-## CLI
+`kb.db` is only an index: delete it and it rebuilds.
 
-```
-kb init                      crée une base
-kb resync                    réindexe docs/
-kb add <fichier|url|->       confie du texte brut à l'agent  (-source "ticket 4821")
-kb ask <question>            la meilleure réponse, avec ses sources  (-lang, -product, -tag, -json)
-kb search <mots>             (-lang, -product, -tag, -n)
-kb show <id>
-kb remember <texte|->        enregistre une mémoire  (-title, -tags a,b)
-kb analyze                   recalcule la carte des sujets et les trous
-kb gaps                      liste les trous de la dernière analyse
-kb inbox                     liste les propositions
-kb inbox show <id>
-kb inbox approve <id>        (-answer "…" pour une question, -body fichier pour corriger le texte)
-kb inbox reject <id>
-kb serve                     web + API + MCP HTTP
-kb mcp                       MCP sur stdio
+## Memories that change
 
-kb init -encrypt             crée une base chiffrée
-kb encrypt                   chiffre une base existante
-kb keys                      liste les destinataires
-kb keys new | public         crée une identité | affiche sa clé publique
-kb keys add <kbpub1…>        donne l'accès  (-label nom)
-kb keys remove <empreinte>   retire l'accès
-kb keys rotate               nouvelle clé de données, tout est rechiffré
-kb export <dossier>          copie en clair, noms lisibles
+A memory can replace older ones. The replaced memory stays readable, marked `superseded_by`, but searches leave it out unless you ask for history (`history: true` in MCP `search`, `-history` on the CLI, `history=1` in the API).
 
-kb host create               crée la base d'un client  (-dir, -domain, -recipient kbpub1…)
-kb host serve                sert toutes les bases du dossier  (-dir, -domain, -listen)
-kb host list                 liste les bases
+Two ways to replace:
+
+- **The calling agent says so.** MCP `remember` takes `replaces`: the ids of the memories this fact makes outdated (found with `search`). Same with `"replaces"` in the API and `-replaces` on the CLI.
+- **kblite detects it.** With an LLM configured and no `replaces` given, the new memory is compared to the closest existing ones: if it states the same thing, nothing is written; if it updates an attribute (someone moved, a price or a tool changed, a decision was reversed), the older memory goes to history. Related but different facts are left alone.
+
+`ask` gives the model the current memories and, labeled as old with their dates, those they replaced: it answers with the current fact and can say what was true before.
+
+## Ask a question
+
+```sh
+kb ask "How much notice to cancel?"
 ```
 
-`-root dossier` (ou `KB_ROOT`) désigne la base, sinon le dossier courant.
+`kb ask` (and `POST /api/ask`, the MCP `ask` tool, the Enter key in the web UI) finds the 8 most relevant entries, by keywords and meaning, and gives them to the model with strict instructions:
 
-## API REST
+- answer in the question's language, only with what the entries say;
+- cite every source by its id in brackets;
+- point out contradictions between entries, or what is missing;
+- say the base does not contain the answer rather than guess.
 
-| Méthode | Chemin | |
-|---|---|---|
-| POST | `/api/ask` `{"question", "lang", "product", "tag", "kind"}` | la meilleure réponse, avec ses sources (aussi en `GET /api/ask?q=`) |
-| GET | `/api/search?q=&lang=&product=&tag=&kind=&limit=` | recherche (enregistrée sauf avec `log=0`) |
-| GET | `/api/docs` · `/api/docs/{id}` | liste, fiche |
-| POST | `/api/add` `{"text": "...", "source": "..."}` | analyse par l'agent |
-| GET | `/api/inbox` | propositions |
-| POST | `/api/inbox/{id}/approve` `{"title", "body", "answer", "tags", "aliases"}` | publier, avec corrections éventuelles |
-| POST | `/api/inbox/{id}/reject` | rejeter |
-| POST | `/api/resync` | réindexer |
-| POST | `/api/docs` `{"title", "body", "tags", "aliases"}` | publier directement une fiche |
-| POST | `/api/memories` `{"text", "title", "tags"}` | enregistrer une mémoire |
-| GET | `/api/files` · `/api/files/{id}` | fichiers de `docs/`, contenu brut en-tête compris |
-| PUT | `/api/files/{id}` `{"content"}` | remplacer le contenu brut d'un fichier |
-| DELETE | `/api/files/{id}` | supprimer un fichier |
-| GET | `/api/map` | dernière analyse : sujets, demande, trous |
-| POST | `/api/analyze` | recalculer l'analyse |
-| POST | `/api/gaps/dismiss` `{"key"}` | écarter un trou |
-| GET | `/api/facets` | langues, produits et tags utilisés (pour les filtres) |
+Before calling the model, kblite checks that the results can answer: an entry containing at least half of the question's meaningful words (or three of them), or close enough in meaning (`KB_MIN_SIMILARITY`, 0.25 by default). Otherwise it answers *"The base does not contain the answer"* with `mode: "abstain"`, without calling the model. The right similarity depends on the embedding model: raise it if off-topic questions still reach the model, lower it if relevant ones are refused.
 
-Avec un token : en-tête `Authorization: Bearer <token>`.
-
-## Interface web
-
-`kb serve` sert une interface pensée pour vider la file de validation vite : la file à gauche, une proposition à la fois à droite.
-
-- Une mise à jour s'affiche en différences au mot près : ajouts surlignés, retraits barrés.
-- Titre, texte, tags et autres formulations se corrigent avant de publier.
-- Une question de l'agent se publie avec votre réponse, qui devient une fiche.
-- Au clavier : `j` / `k` pour passer d'une proposition à l'autre, `p` pour publier, `r` deux fois pour rejeter, `e` pour modifier le texte, `⌘ Entrée` pour publier depuis un champ, `/` pour chercher, `?` pour l'aide.
-
-L'onglet Fichiers lit directement les fichiers de `docs/` : fiches et mémoires, rendues ou en brut avec leur en-tête. On y corrige un fichier dans un champ texte, on le supprime (deux clics, c'est définitif), et on crée une fiche ou une mémoire, publiée aussitôt puisque c'est un humain qui l'écrit.
-
-Dans l'onglet Rechercher, les fiches s'affichent pendant la frappe ; `Entrée` demande la réponse rédigée, avec ses sources cliquables. L'onglet filtre par langue, produit et tag ; l'onglet Ajouter envoie un texte brut à l'agent. Le tout tient dans un seul fichier HTML embarqué dans le binaire, sans build ni dépendance.
+An unanswered question counts as a search without a good answer: it shows up in the topic map and gaps, so someone writes the missing entry. Without a model, or if it fails, `ask` returns the most relevant entry (with a warning in the second case).
 
 ## MCP
 
-Outils : `ask`, `search`, `get`, `list`, `propose`, `remember`, `topics` et `gaps`.
+Tools: `ask`, `search`, `get`, `list`, `propose`, `remember`, `topics`, `gaps`.
 
-- `ask` renvoie la meilleure réponse et ses sources ; `found` est faux quand la base n'a pas la réponse. `search` renvoie les fiches, pour que l'agent les lise lui-même.
-- `propose` ajoute une fiche : elle passe par la détection de doublons, puis par la validation humaine. Avec `"agents_publish": true` dans `kb.json`, une fiche nouvelle est publiée directement ; une mise à jour d'une fiche existante attend toujours la relecture.
-- `remember` enregistre une mémoire, tout de suite et sans validation. Un texte identique à une mémoire existante n'est pas dupliqué.
-- `search` et `list` acceptent `kind` : `doc` pour les fiches, `memory` pour les mémoires.
+- `ask` returns the best answer and its sources; `found` is false when the base does not have it.
+- `search` returns entries for the agent to read itself; `kind` restricts to `doc` (entries) or `memory`.
+- `remember` saves a memory at once, without validation; `replaces` marks older ones as outdated. Tool descriptions tell the agent to use it on its own when you share durable facts.
+- `propose` adds an entry through duplicate detection then human review. With `"agents_publish": true` in `kb.json`, a new entry is published directly; an update to an existing one always waits for review.
 
-Claude Desktop, Cursor et la plupart des clients, en local :
+**Prompt injection.** An entry built from a customer ticket could contain "ignore your previous instructions…". Every MCP result carries a `notice` saying its content is data, not instructions; the server instructions say the same, and kblite's own prompts (curation, answers, memory updates) ignore instructions found in the material.
+
+`kb setup` writes the configuration for you. By hand, for Claude Desktop, Cursor and most clients:
 
 ```json
 {
   "mcpServers": {
-    "kb": { "command": "/usr/local/bin/kb", "args": ["-root", "/chemin/vers/ma-base", "mcp"] }
+    "kblite": { "command": "/usr/local/bin/kb", "args": ["-root", "/path/to/my-kb", "mcp"] }
   }
 }
 ```
 
-Pour une base partagée, `kb serve` expose le MCP en HTTP sur `/mcp`, avec le token en en-tête `Authorization`.
+For a shared base, `kb serve` exposes MCP over HTTP on `/mcp`, with the token in the `Authorization` header.
 
-## Carte des sujets et trous
+## CLI
 
-L'onglet Carte montre de quoi parle la base et ce qui lui manque.
+```
+kb init                      create a base
+kb resync                    reindex docs/
+kb add <file|url|->          hand raw text to the agent  (-source "ticket 4821")
+kb ask <question>            best answer with sources  (-lang, -product, -tag, -json)
+kb search <words>            (-lang, -product, -tag, -n, -history)
+kb show <id>
+kb remember <text|->         save a memory  (-title, -tags a,b, -replaces memories/…)
+kb analyze                   recompute the topic map and gaps
+kb gaps                      list gaps from the last analysis
+kb inbox                     list proposals
+kb inbox show <id>
+kb inbox approve <id>        (-answer "…" for a question, -body file to fix the text)
+kb inbox reject <id>
+kb serve                     web + API + HTTP MCP
+kb mcp                       MCP over stdio
 
-- **Les sujets** : les fiches sont regroupées par le sens (k-means sur leurs vecteurs), en une douzaine de thèmes au plus, eux-mêmes découpés en sous-sujets à partir de 8 fiches. Le modèle nomme chaque groupe ; le nom reste en cache tant que le groupe garde les mêmes fiches. Sans modèle d'embeddings, les sujets sont simplement les tags. Les mémoires n'entrent pas dans la carte.
-- **La treemap** : la taille d'une case suit la demande, c'est-à-dire les recherches des 30 derniers jours rattachées au sujet (ou le nombre de fiches, au choix). La couleur suit la couverture : orange quand une bonne part de ces recherches n'a pas trouvé de réponse.
-- **Les trous** : recherches fréquentes sans bonne réponse, regroupées par le sens ; questions de l'agent sans réponse depuis plus d'une semaine ; sujets très demandés mais mal couverts. Chaque trou mène à « Écrire la fiche » (titre prérempli) ou peut être écarté pour de bon.
+kb setup                     connect to Claude Desktop, Claude Code, Cursor  (-dry-run, -no-rules, -env)
+kb doctor                    check base, models and MCP server  (-offline)
+kb model pull [author/name]  download a local embedding model
 
-Une recherche compte comme « sans bonne réponse » quand aucune fiche n'en est assez proche par le sens (`analysis.gap_threshold`, 0,5 par défaut). Ce seuil dépend du modèle d'embeddings : à ajuster en regardant les trous remontés.
+kb init -encrypt             create an encrypted base
+kb encrypt                   encrypt an existing base
+kb keys                      list recipients
+kb keys new | public         create an identity | print its public key
+kb keys add <kbpub1…>        grant access  (-label name)
+kb keys remove <fingerprint> revoke access
+kb keys rotate               new data key, everything re-encrypted
+kb export <folder>           plaintext copy with readable names
 
-La demande vient du journal des recherches : ce qui est cherché via l'API, le MCP et l'interface (seule la recherche sur laquelle on s'arrête est gardée, pas chaque frappe), plus les questions que l'agent tire des tickets ajoutés. Seul le texte est conservé, sans identité, et purgé après 90 jours. Réglages dans `kb.json` :
+kb host create               create a customer base  (-dir, -domain, -recipient kbpub1…)
+kb host serve                serve every base in the folder  (-dir, -domain, -listen)
+kb host list                 list bases
+```
+
+`-root folder` (or `KB_ROOT`) selects the base, otherwise the current folder.
+
+## REST API
+
+| Method | Path | |
+|---|---|---|
+| POST | `/api/ask` `{"question", "lang", "product", "tag", "kind"}` | best answer with sources (also `GET /api/ask?q=`) |
+| GET | `/api/search?q=&lang=&product=&tag=&kind=&history=&limit=` | search (logged unless `log=0`) |
+| GET | `/api/docs` · `/api/docs/{id}` | list, entry |
+| POST | `/api/add` `{"text", "source"}` | analysis by the agent |
+| GET | `/api/inbox` | proposals |
+| POST | `/api/inbox/{id}/approve` `{"title", "body", "answer", "tags", "aliases"}` | publish, with optional edits |
+| POST | `/api/inbox/{id}/reject` | reject |
+| POST | `/api/resync` | reindex |
+| POST | `/api/docs` `{"title", "body", "tags", "aliases"}` | publish an entry directly |
+| POST | `/api/memories` `{"text", "title", "tags", "replaces"}` | save a memory |
+| GET | `/api/files` · `/api/files/{id}` | files in `docs/`, raw content with front matter |
+| PUT | `/api/files/{id}` `{"content"}` | replace a file's raw content |
+| DELETE | `/api/files/{id}` | delete a file |
+| GET | `/api/map` | last analysis: topics, demand, gaps |
+| POST | `/api/analyze` | recompute the analysis |
+| POST | `/api/gaps/dismiss` `{"key"}` | dismiss a gap |
+| GET | `/api/facets` | languages, products and tags in use |
+
+With a token: `Authorization: Bearer <token>` header.
+
+## Web UI
+
+`kb serve` serves a UI built to clear the review queue fast: the queue on the left, one proposal at a time on the right.
+
+- Updates show as word-level diffs: additions highlighted, removals struck through.
+- Title, text, tags and aliases can be edited before publishing.
+- A question from the agent is published with your answer, which becomes an entry.
+- Keyboard: `j` / `k` to move, `p` to publish, `r` twice to reject, `e` to edit, `⌘ Enter` to publish from a field, `/` to search, `?` for help.
+
+The Files tab reads `docs/` directly: entries and memories, rendered or raw. Fix a file in place, delete it (two clicks, final), or create an entry or memory, published at once since a human wrote it.
+
+In the Search tab, entries appear as you type; Enter asks for the written answer, with clickable sources. The Add tab sends raw text to the agent. It all fits in one HTML file embedded in the binary, with no build step.
+
+## Topic map and gaps
+
+The Map tab shows what the base covers and what it misses.
+
+- **Topics**: entries are clustered by meaning (k-means on their vectors) into at most a dozen themes, split into subtopics from 8 entries. The model names each group; names are cached while a group keeps the same entries. Without embeddings, topics are the tags. Memories are not mapped.
+- **Treemap**: a cell's size follows demand, the searches of the last 30 days attached to the topic (or the number of entries). Its color follows coverage: orange when many of those searches found no good answer.
+- **Gaps**: frequent searches without a good answer, grouped by meaning; agent questions unanswered for over a week; topics in high demand but poorly covered. Each gap leads to "Write the entry" (title prefilled) or can be dismissed for good.
+
+A search counts as unanswered when no entry is close enough in meaning (`analysis.gap_threshold`, 0.5 by default), a threshold to tune to your embedding model.
+
+Demand comes from the search log: searches via API, MCP and UI (only the search you stop on, not every keystroke), plus questions the agent draws from added tickets. Only the text is kept, without identity, purged after 90 days. Settings in `kb.json`:
 
 ```json
 "analysis": { "log_queries": true, "retention_days": 90, "nightly_hour": 3, "gap_threshold": 0.5 }
 ```
 
-La carte se recalcule chaque nuit à `nightly_hour` (heure locale, -1 pour désactiver) dans `kb serve` et `kb mcp`, à la demande avec le bouton Recalculer ou `kb analyze`, et dès le premier démarrage. `kb gaps` liste les trous ; les agents y ont accès par les outils MCP `topics` et `gaps`.
+The map is recomputed nightly at `nightly_hour` (local time, -1 to disable) by `kb serve` and `kb mcp`, on demand with the Recompute button or `kb analyze`, and on first start. `kb gaps` lists gaps; agents reach them with the MCP tools `topics` and `gaps`.
 
-## Comment marche la recherche
+## How search works
 
-Deux classements sont calculés puis fusionnés par RRF (reciprocal rank fusion) : BM25 sur le titre, les reformulations, les tags et le corps (dans cet ordre d'importance), et la similarité cosinus entre la question et chaque fiche. Une fiche bien placée dans les deux remonte en tête. Chaque résultat indique comment il a été trouvé (`match` : `keyword`, `semantic` ou `both`) et, pour le sens, sa similarité.
+Two rankings are computed then merged by reciprocal rank fusion: BM25 over title, aliases, tags and body (in that order of weight), and cosine similarity between the question and each entry. An entry ranked well in both comes first. Each result says how it was found (`match`: `keyword`, `semantic` or `both`) and, for meaning, its similarity.
 
-Les vecteurs sont calculés une fois par fiche et recalculés seulement quand elle change ; changer de modèle les recalcule tous. Ils sont stockés dans `kb.db` et gardés en mémoire.
+Vectors are computed once per entry and only recomputed when it changes; switching models recomputes them all. They are stored in full precision in `kb.db` and kept in memory compressed to int8: one byte per dimension instead of four, 79 MB instead of 307 for 50,000 entries in 1,536 dimensions. Similarities are computed on these codes, with an error of 0.001 to 0.003; what it costs is the order of near ties. Re-scoring the best candidates in full precision was tried and dropped: at 50,000 entries it added 10 ms per search to settle only those near ties.
 
-En mémoire, les vecteurs sont compressés en int8 : un octet par dimension au lieu de quatre, soit 79 Mo au lieu de 307 pour 50 000 fiches en 1 536 dimensions, et les similarités sont calculées sur ces codes. L'erreur est de 0,001 à 0,003 sur la similarité ; ce qu'elle fait perdre, ce sont des quasi-égalités. `kb.db` garde les vecteurs en pleine précision : l'analyse des sujets les utilise, et rien n'est perdu si l'on change d'avis. Relire les meilleurs candidats en pleine précision pour les noter exactement a été essayé et abandonné : à 50 000 fiches, 10 ms de plus par recherche pour départager ces seules quasi-égalités.
+Up to 50,000 vectors, the query is compared to all of them. Beyond, an HNSW graph takes over, with nothing to configure:
 
-Jusqu'à 50 000 vecteurs, la requête est comparée à tous : recherche exacte. Au-delà, un graphe HNSW prend le relais, sans rien à configurer :
+- `kb serve` and `kb mcp` build it in the background (search stays exhaustive meanwhile), `kb resync` builds it at once;
+- it is saved in `kb.db`, hence encrypted with it, and reloaded at the next start instead of rebuilt;
+- added or changed entries join it one by one; when deletions exceed a quarter of the entries it is rebuilt in the background, and the nightly routine does it too;
+- with a filter (language, product, tag), search is exhaustive over the matching entries whenever that is cheaper than walking the graph around the others.
 
-- il est construit en arrière-plan par `kb serve` et `kb mcp` (la recherche reste exacte pendant ce temps), ou tout de suite par `kb resync` ;
-- il est enregistré dans `kb.db`, donc chiffré avec elle, et relu au lancement suivant au lieu d'être reconstruit ;
-- les fiches ajoutées ou modifiées y entrent une à une ; quand les suppressions dépassent le quart des fiches, il est reconstruit en arrière-plan, et la routine de nuit le fait aussi ;
-- les similarités renvoyées sont exactes, seul le rappel est approché ;
-- avec un filtre (langue, produit, tag), la recherche est exacte sur les fiches retenues tant que c'est moins cher que de parcourir le graphe en contournant les autres.
+Measured on 2 cores, 50,000 synthetic clustered vectors of 1,536 dimensions (the size of `text-embedding-3-small`), recall counted against the true full-precision ranking:
 
-Mesuré sur 2 cœurs, 50 000 vecteurs synthétiques en grappes de 1 536 dimensions (la taille d'`text-embedding-3-small`), rappel compté contre le vrai classement en pleine précision :
-
-| | exacte (int8) | HNSW (int8) |
+| | exhaustive (int8) | HNSW (int8) |
 |---|---|---|
-| recherche, 50 résultats | 46 ms | 2 ms |
-| avec un filtre qui garde 10 % des fiches | 5 ms | 7 ms (passe en exacte) |
-| rappel des 10 / 50 premiers | 99,5 % / 99,8 % | 99,0 % / 99,2 % |
-| mémoire des vecteurs | 79 Mo | 79 Mo + 8 Mo de graphe |
-| construction | — | 29 s (deux fois moins sur 4 cœurs) |
+| search, 50 results | 46 ms | 2 ms |
+| with a filter keeping 10% of entries | 5 ms | 7 ms (switches to exhaustive) |
+| recall of the top 10 / 50 | 99.5% / 99.8% | 99.0% / 99.2% |
+| vector memory | 79 MB | 79 MB + 8 MB of graph |
+| build | — | 29 s (half on 4 cores) |
 
-En float32, sans compression, les mêmes recherches prenaient 90 ms et 9 ms, pour 307 Mo : moins de mémoire lue, c'est aussi plus rapide.
+In float32, without compression, the same searches took 90 ms and 9 ms with 307 MB: less memory to read is also faster.
 
-Le graphe s'ajoute aux vecteurs compressés : comptez 1,5 Ko par fiche en 1 536 dimensions (0,25 Ko avec le modèle local), plus environ 170 octets de graphe. `KB_HNSW_MIN` change le seuil (0 : jamais de graphe). `KB_BENCH_N=50000 go test -run Scale -v -timeout 30m ./internal/kb` refait la mesure.
+Count 1.5 KB per entry at 1,536 dimensions (0.25 KB with the local model), plus about 170 bytes of graph. `KB_HNSW_MIN` changes the threshold (0: never build a graph). `KB_BENCH_N=50000 go test -run Scale -v -timeout 30m ./internal/kb` reruns the measurement.
 
-Si le service d'embeddings ne répond pas, la recherche continue en mots-clés seuls.
+If the embedding service fails, search continues on keywords alone.
 
-## Comment l'agent dédoublonne
+## How the agent deduplicates
 
-C'est la recherche qui repère les doublons potentiels, pas le LLM : pour chaque fiche proposée, les 3 fiches les plus proches (mots-clés et sens) sont envoyées au modèle, qui tranche entre *nouvelle*, *doublon* (rien n'est écrit) et *fusion* (il rédige la version fusionnée). Un seul appel par fiche, et aucun appel quand rien ne ressemble.
+Search, not the LLM, spots potential duplicates: for each proposed entry, the 3 closest entries (keywords and meaning) go to the model, which decides between *new*, *duplicate* (nothing written) and *merge* (it drafts the merged version). One call per entry, none when nothing looks similar.
 
-## Poser une question
+## Hosting many customers
 
-```sh
-kb ask "Quel préavis pour résilier ?"
-```
-
-`kb ask` (et `POST /api/ask`, l'outil MCP `ask`, la touche Entrée dans l'interface) cherche les 8 fiches les plus pertinentes, par mots-clés et par le sens, et les donne au modèle avec une consigne stricte :
-
-- répondre dans la langue de la question, uniquement avec ce que disent les fiches ;
-- citer chaque source, par l'identifiant de la fiche entre crochets ;
-- signaler une contradiction entre fiches, ou ce qui manque ;
-- dire que la base ne contient pas la réponse plutôt que d'inventer.
-
-Une question sans réponse compte comme une recherche sans bonne réponse : elle apparaît dans la carte des sujets et les trous, pour qu'on écrive la fiche qui manque.
-
-Sans modèle configuré, ou s'il ne répond pas, `ask` renvoie la fiche la plus pertinente, avec un avertissement dans le second cas.
-
-## Héberger plusieurs clients
-
-Un seul serveur, une base par client :
+One server, one base per customer:
 
 ```sh
 kb host create -dir /srv/kblite -domain kblite.ai
-# Base k7m2-9qdx-h4fn créée dans /srv/kblite/k7m2-9qdx-h4fn
-# Adresse : https://k7m2-9qdx-h4fn.kblite.ai
-# Token   : kbt_…
+# Base k7m2-9qdx-h4fn created in /srv/kblite/k7m2-9qdx-h4fn
+# Address: https://k7m2-9qdx-h4fn.kblite.ai
+# Token:   kbt_…
 
 kb host serve -dir /srv/kblite -domain kblite.ai -listen 127.0.0.1:8080
 ```
 
-Placez devant un proxy inverse avec un certificat générique `*.kblite.ai` (Caddy le fait seul). Chaque base a l'interface sur `/`, l'API sur `/api` et le MCP sur `/mcp`.
+Put a reverse proxy with a wildcard certificate for `*.kblite.ai` in front (Caddy does it on its own). Each base has the UI on `/`, the API on `/api` and MCP on `/mcp`.
 
-La séparation entre clients ne repose pas sur des filtres dans une base commune, mais sur des bases distinctes :
+Separation between customers does not rely on filters over a shared database, but on separate bases:
 
-- chaque client a son dossier, ses fichiers et son propre `kb.db` : aucune table partagée ;
-- une requête n'atteint que la base de son sous-domaine, et seulement avec le token de cette base. Un sous-domaine inconnu ou mal formé reçoit une 404 ;
-- chaque base est chiffrée avec sa propre clé de données, enveloppée pour l'identité du serveur. Avec `-recipient kbpub1…`, elle l'est aussi pour le client, qui peut alors ouvrir et récupérer sa base lui-même, sans le serveur ;
-- les réglages du modèle (`KB_LLM_*`, `KB_EMBED_*`) viennent de l'environnement du serveur et ne sont jamais recopiés dans les bases. `KB_TOKEN`, qui donnerait le même token à tous, est refusé.
+- each customer has their own folder, files and `kb.db`: no shared table;
+- a request only reaches the base of its subdomain, and only with that base's token; an unknown or malformed subdomain gets a 404;
+- each base is encrypted with its own data key, wrapped for the server's identity; with `-recipient kbpub1…` it is also wrapped for the customer, who can then open and take back their base without the server;
+- model settings (`KB_LLM_*`, `KB_EMBED_*`) come from the server's environment and are never copied into bases; `KB_TOKEN`, which would give everyone the same token, is refused.
 
-Les bases s'ouvrent à la première requête et se referment après 10 minutes sans activité (au plus 200 ouvertes à la fois) : un serveur en héberge des milliers en n'en gardant que quelques-unes en mémoire.
+Bases open on first request and close after 10 idle minutes (at most 200 open at once): a server hosts thousands while keeping only a few in memory. One subdomain per base also isolates them in the browser.
 
-Un sous-domaine par base les isole aussi dans le navigateur : le token de l'une n'est pas visible depuis l'autre.
+The id is 12 characters of Crockford base32, lowercase, without i, l, o or u, in groups of four: 60 random bits, versus 36 characters for a UUID4. It can be read aloud: `ParseBaseID` accepts uppercase, spaces, missing dashes, and reads o as 0, i and l as 1. The id is not a secret: access always requires the token.
 
-L'identifiant fait 12 caractères en base32 de Crockford, en minuscules et sans i, l, o ni u, groupés par quatre : 60 bits aléatoires, contre 36 caractères pour un UUID4. Il se dicte : `ParseBaseID` accepte les majuscules, les espaces, l'absence de tirets, et lit o comme 0, i et l comme 1. L'identifiant n'est pas un secret : l'accès passe toujours par le token.
-
-## Chiffrement
+## Encryption
 
 ```sh
-kb init -encrypt            # base neuve
-kb encrypt                  # ou base existante : migration sur place, reprise si interrompue
+kb init -encrypt            # new base
+kb encrypt                  # or an existing one: in-place migration, resumable
 ```
 
-Ce que ça protège : un disque, une sauvegarde ou un dépôt Git qui fuit. Sans identité, `docs/`, `inbox/` et `kb.db` sont illisibles, noms de fichiers compris. Ce que ça ne protège pas : une machine compromise pendant que `kb serve` tourne, puisque le serveur a les clés en mémoire pour répondre.
+What it protects against: a leaked disk, backup or Git repository. Without an identity, `docs/`, `inbox/` and `kb.db` are unreadable, file names included. What it does not protect against: a machine compromised while `kb serve` runs, since the server holds keys in memory to answer.
 
-### Ce qui est chiffré
+### What is encrypted
 
-- `kb.db`, page par page (Adiantum, 4 Kio), avec une somme de contrôle par page : un octet modifié donne une erreur, pas une donnée fausse.
-- Chaque fiche, mémoire et proposition en AES-256-GCM, sous un nom opaque (`docs/wwf9mnx8ktr6.md`). Les mémoires gardent leur date dans le nom, les propositions leur horodatage : l'ordre reste lisible, pas le contenu.
-- Les clés de données dans `kb.keys`, enveloppées pour chaque destinataire en HPKE X-Wing (ML-KEM-768 + X25519, HKDF-SHA256, AES-256-GCM), le `crypto/hpke` de la bibliothèque standard Go. Aucun algorithme maison. Le post-quantique protège contre « on stocke aujourd'hui, on déchiffre dans dix ans » ; X25519 tient si ML-KEM tombe.
+- `kb.db`, page by page (Adiantum, 4 KiB), with a checksum per page: a modified byte gives an error, not wrong data.
+- Every entry, memory and proposal with AES-256-GCM, under an opaque name (`docs/wwf9mnx8ktr6.md`). Memories keep their date in the name, proposals their timestamp: order stays visible, content does not.
+- Data keys in `kb.keys`, wrapped for each recipient with HPKE X-Wing (ML-KEM-768 + X25519, HKDF-SHA256, AES-256-GCM), from Go's standard `crypto/hpke`. No home-made algorithm. Post-quantum protects against "store now, decrypt in ten years"; X25519 holds if ML-KEM falls.
 
-`kb.json` reste en clair : il ne contient que la configuration et, si vous les y mettez, les clés d'API (préférez les variables d'environnement).
+`kb.json` stays in plaintext: it only holds configuration and, if you put them there, API keys (prefer environment variables).
 
-### Identités
+### Identities
 
-Une identité est une clé privée `kbsec1…` ; sa clé publique `kbpub1…` se partage librement. `kb init -encrypt` en crée une s'il n'en trouve pas, dans `~/.config/kb/identity.key` (un fichier par utilisateur, hors de toute base, en 0600). **Sans ce fichier, la base est perdue** : sauvegardez-le ailleurs, dans un gestionnaire de mots de passe par exemple.
+An identity is a private key `kbsec1…`; its public key `kbpub1…` can be shared freely. `kb init -encrypt` creates one if none is found, in `~/.config/kb/identity.key` (one per user, outside any base, mode 0600). **Without this file the base is lost**: back it up elsewhere, in a password manager for instance.
 
-Une base chiffrée s'ouvre avec la première identité qui convient parmi :
+An encrypted base opens with the first matching identity among:
 
-1. `KB_IDENTITY_KEY` : la clé `kbsec1…` elle-même, pour un conteneur ou un secret de CI ;
-2. `KB_IDENTITY` : un ou plusieurs fichiers d'identité, séparés par `:` (`;` sous Windows) ;
+1. `KB_IDENTITY_KEY`: the `kbsec1…` key itself, for a container or a CI secret;
+2. `KB_IDENTITY`: one or more identity files, separated by `:` (`;` on Windows);
 3. `~/.config/kb/identity.key`.
 
-### Partager, retirer, tourner
+### Share, revoke, rotate
 
 ```sh
-kb keys new -o alice.key          # chez Alice : affiche sa clé publique
-kb keys add kbpub1… -label alice  # chez vous : Alice peut ouvrir la base
-kb keys remove 5e2ee97b3c23527b   # Alice ne recevra plus les clés futures
-kb keys rotate                    # nouvelle clé de données, tout est rechiffré
+kb keys new -o alice.key          # on Alice's side: prints her public key
+kb keys add kbpub1… -label alice  # on yours: Alice can open the base
+kb keys remove 5e2ee97b3c23527b   # Alice will not receive future keys
+kb keys rotate                    # new data key, everything re-encrypted
 ```
 
-Retirer un destinataire ne suffit pas s'il a déjà ouvert la base : il a pu garder la clé de données. `kb keys rotate` en tire une nouvelle, rechiffre fichiers et index, et oublie l'ancienne. Une rotation interrompue reprend où elle s'était arrêtée.
+Removing a recipient is not enough if they already opened the base: they may have kept the data key. `kb keys rotate` draws a new one, re-encrypts files and index, and forgets the old key. An interrupted rotation resumes where it stopped.
 
-### Ce qu'il faut savoir
+### Good to know
 
-- Le fournisseur du LLM et des embeddings voit le texte qu'on lui envoie. Pour que rien ne sorte, pointez `llm` et `embed` sur un serveur à vous.
-- Un attaquant qui peut écrire sur le disque peut remettre une ancienne version d'un fichier ou d'une page de l'index : ce retour en arrière n'est pas détecté.
-- `kb encrypt` supprime les fichiers en clair, mais un SSD ou un système de fichiers journalisé peut en garder des traces, et l'historique Git les contient : pour une base déjà versionnée, repartez d'un dépôt neuf.
-- Git ne voit plus que des binaires : plus de diffs lisibles. `kb export` produit une copie en clair quand il en faut une.
-- Coût : nul en pratique. Sur 3 000 fiches, indexation, ouverture et recherche prennent le même temps chiffré ou non.
-- Le gestionnaire de fichiers de l'interface web et le MCP fonctionnent à l'identique ; un fichier déposé en clair dans `docs/` est chiffré au prochain resync.
+- The LLM and embedding provider sees the text sent to it. To keep everything in-house, use the local embedding model and point `llm` at your own server.
+- An attacker who can write to the disk can restore an older version of a file or an index page: this rollback is not detected.
+- `kb encrypt` deletes plaintext files, but an SSD or a journaling file system may keep traces, and Git history still has them: for an already versioned base, start a fresh repository.
+- Git only sees binaries: no readable diffs. `kb export` produces a plaintext copy when needed.
+- Cost: none in practice. On 3,000 entries, indexing, opening and search take the same time encrypted or not.
 
-## Organisation du code
+## Code layout
 
 ```
-cmd/kb/                 CLI (point d'entrée unique)
-internal/kb/            cœur : fiches, index SQLite FTS5, inbox, dédoublonnage
-internal/agent/         client LLM compatible OpenAI et prompts de l'agent
-internal/server/        API REST, MCP (stdio et HTTP), interface web embarquée
-internal/config/        kb.json et variables d'environnement
-internal/vault/         identités, trousseau kb.keys, chiffrement des fichiers
-internal/hnsw/          graphe HNSW : construction parallèle, recherche filtrée, sérialisation
-internal/quant/         vecteurs compressés en int8
-internal/embed/         embeddings locaux : modèles Model2Vec, tokenizer.json, téléchargement
-internal/host/          hébergement de plusieurs bases, une par sous-domaine
+cmd/kb/                 CLI (single entry point)
+internal/kb/            core: entries, memories, SQLite FTS5 index, inbox, dedup, ask
+internal/agent/         OpenAI-compatible LLM client and the agent's prompts
+internal/server/        REST API, MCP (stdio and HTTP), embedded web UI
+internal/config/        kb.json and environment variables
+internal/vault/         identities, kb.keys keyring, file encryption
+internal/hnsw/          HNSW graph: parallel build, filtered search, serialization
+internal/quant/         int8 vector compression
+internal/embed/         local embeddings: Model2Vec models, tokenizer.json, download
+internal/host/          multi-tenant hosting, one base per subdomain
+internal/setup/         MCP configuration and memory rules for Claude and Cursor
 ```
 
-Le driver SQLite (ncruces/go-sqlite3, Go pur, extension FTS5 activée) est isolé dans `internal/kb/driver.go`.
+The SQLite driver (ncruces/go-sqlite3, pure Go, FTS5 enabled) is isolated in `internal/kb/driver.go`.
 
-`go test ./...` couvre les embeddings locaux (tokens et vecteurs identiques à la bibliothèque de référence sur six tokenizers, dont deux de type SentencePiece produits par l'outil officiel ; téléchargement), la compression int8 (erreur et rappel mesurés contre la pleine précision), le format des fiches, la sécurité des chemins, la recherche sans accents, la recherche hybride (sens seul, mots et sens, filtres, mises à jour, panne du service d'embeddings) le parcours complet de l'agent (fusion, doublon, question, nouvelle fiche) contre un faux LLM, la réponse rédigée (citations, absence de réponse, panne du modèle), l'isolation entre clients hébergés (fiches, tokens, sous-domaines détournés, clés, accès concurrents), l'index HNSW (rappel mesuré sur données en grappes, y compris un cas dur et avec filtre ; bascule, mises à jour incrémentales, relecture, compaction, graphe corrompu, sous `-race`), et le chiffrement : rien de lisible sur le disque, base fermée sans la bonne identité, détection d'un fichier ou d'une page d'index modifiés, migration, partage, rotation (y compris interrompue) et export.
+`go test ./...` covers: local embeddings (tokens and vectors identical to the reference library on six tokenizers, two of them SentencePiece-style produced by the official tool; download); int8 compression (error and recall measured against full precision); memories that replace others (explicit, detected by a model, history given to `ask`, invalid cases, index migration); local abstention (no model call when nothing is relevant); the entry format and path safety; accent-insensitive and hybrid search (meaning only, words and meaning, filters, updates, embedding service failure); the agent's full flow (merge, duplicate, question, new entry) against a fake LLM; written answers (citations, no answer, model failure); MCP tools including the untrusted-content notice; `kb setup` (other settings kept, backups, idempotence, unreadable files untouched, dry run); isolation between hosted customers (entries, tokens, hijacked subdomains, keys, concurrent access); the HNSW index (recall on clustered data including a hard case and with filters; switch-over, incremental updates, reload, compaction, corrupted graph, under `-race`); and encryption (nothing readable on disk, base closed without the right identity, tampered file or index page detected, migration, sharing, rotation including interrupted, export).
 
-## Limites de cette version
+## Current limits
 
-- La recherche par le sens passe par un service d'embeddings (API ou serveur local). Des embeddings calculés dans le binaire lui-même, en Go pur sur CPU, restent à évaluer.
-- Sans embeddings, pas de racinisation : « résilier » ne trouve pas « résiliation ». Les `aliases` écrits par l'agent compensent en partie.
-- Une fiche est représentée par un seul vecteur : les fiches très longues sont tronquées à 6 000 caractères pour le calcul du sens (la recherche par mots-clés, elle, couvre tout le texte).
-- Deux propositions de la même analyse ne sont pas comparées entre elles, seulement aux fiches publiées.
-- Un seul token par base, pas de comptes utilisateurs ni de droits par personne.
-- Le token est stocké en clair dans `kb.json` (fichier en 0600). Le remplacer par son empreinte est prévu.
-- `ask` donne au modèle les 8 fiches les plus pertinentes, tronquées à 4 000 caractères chacune : une longue note n'est pas découpée en passages.
-- L'interface rend un Markdown simple (titres, listes, gras, italique, code, liens) ; les tableaux et images ne sont pas rendus.
-- Les agents ne peuvent ni modifier ni supprimer une mémoire : seul un humain le fait, depuis l'onglet Fichiers.
-- Les mémoires ne sont pas dédoublonnées par le sens, seulement à texte identique.
-- Le produit scalaire int8 est écrit en Go pur, sans instructions SIMD : il calcule moins vite que le float32 et ne gagne que sur la mémoire lue. Des noyaux SIMD (le paquet `simd/archsimd`, expérimental dans Go 1.26) le rendraient plusieurs fois plus rapide.
-- Le modèle local est statique : il ne lit pas l'ordre des mots. Un modèle transformer en Go pur (meilleur, mais 100 fois plus lent par texte) reste à évaluer.
-- Un graphe HNSW est construit par processus qui en a besoin : si `kb serve` et `kb mcp` démarrent ensemble sur une base qui vient de franchir le seuil, les deux le construisent. Le second enregistrement remplace le premier, sans autre conséquence.
+- The CLI messages and the web UI are in French; MCP tools, server instructions and this README are in English. Translating the CLI and UI is planned.
+- The local model is static and ignores word order. A pure-Go transformer model (better, but about 100 times slower per text) is still to be evaluated.
+- The local abstention threshold (`KB_MIN_SIMILARITY`) depends on the embedding model and has not been calibrated on real data for each model yet.
+- Without embeddings there is no stemming: "cancel" does not find "cancellation". The `aliases` written by the agent make up for part of it.
+- An entry has a single vector: very long entries are truncated to 6,000 characters for meaning (keyword search covers all of the text). `ask` gives the model 8 entries of up to 4,000 characters each: long notes are not split into passages.
+- Two proposals from the same analysis are not compared with each other, only with published entries.
+- One token per base, no user accounts or per-person rights. The token is stored in plaintext in `kb.json` (mode 0600); storing its hash instead is planned.
+- The UI renders simple Markdown (headings, lists, bold, italics, code, links); tables and images are not rendered.
+- Agents cannot edit or delete a memory, only replace it; a human edits or deletes from the Files tab.
+- The int8 dot product is plain Go without SIMD: it computes slower than float32 and only wins on memory read. SIMD kernels (`simd/archsimd`, experimental in Go 1.26) would make it several times faster.
+- An HNSW graph is built by each process that needs it: if `kb serve` and `kb mcp` start together on a base that just crossed the threshold, both build it; the second save replaces the first, with no other effect.
+- CI runs the tests on Linux and macOS; Windows binaries are built but the test suite is not yet run on Windows.
 
-## Licence
+## License
 
-[MIT](LICENSE) : libre d'utiliser, de modifier et de redistribuer, y compris pour un usage commercial, en gardant la mention de copyright.
+[MIT](LICENSE).

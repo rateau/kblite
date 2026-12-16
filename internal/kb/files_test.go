@@ -79,11 +79,13 @@ func TestFilesAndDocs(t *testing.T) {
 func TestMemories(t *testing.T) {
 	k := openTestKB(t)
 
-	id, existed, err := k.Remember("Le client Acme préfère être rappelé le matin, avant 11 h.", "", []string{"acme"}, "test")
+	res, err := k.Remember(context.Background(), Memory{Text: "Le client Acme préfère être rappelé le matin, avant 11 h.", Tags: []string{"acme"}, Source: "test"})
+	id, existed := res.ID, res.Existed
 	if err != nil || existed || !strings.HasPrefix(id, "memories/") {
 		t.Fatalf("mémoire : %q %v %v", id, existed, err)
 	}
-	again, existed, err := k.Remember("  Le client Acme préfère être rappelé\nle matin, avant 11 h. ", "autre titre", nil, "test")
+	res, err = k.Remember(context.Background(), Memory{Text: "  Le client Acme préfère être rappelé\nle matin, avant 11 h. ", Title: "autre titre", Source: "test"})
+	again, existed := res.ID, res.Existed
 	if err != nil || !existed || again != id {
 		t.Fatalf("doublon non détecté : %q %v %v", again, existed, err)
 	}
@@ -109,7 +111,7 @@ func TestMemories(t *testing.T) {
 		t.Fatalf("liste des mémoires : %+v", hits)
 	}
 
-	if _, _, err := k.Remember("   ", "", nil, ""); !errors.Is(err, ErrInvalid) {
+	if _, err := k.Remember(context.Background(), Memory{Text: "   ", Source: ""}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mémoire vide acceptée : %v", err)
 	}
 }

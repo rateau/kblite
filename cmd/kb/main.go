@@ -61,6 +61,10 @@ Usage : kb [-root dossier] <commande>
   host serve                sert toutes les bases du dossier, une par sous-domaine
   host list                 liste les bases du dossier
 
+  setup                     branche la base dans Claude Desktop, Claude Code et Cursor,
+                            avec des consignes de mémoire automatique (-dry-run, -no-rules)
+  doctor                    vérifie la base, les modèles et le serveur MCP (-offline)
+
   model pull [auteur/nom]   télécharge un modèle d'embeddings local (défaut :
                             minishlab/potion-multilingual-128M) ; puis
                             "embed": {"model": "local"} dans kb.json
@@ -109,6 +113,10 @@ func run(args []string) error {
 		return cmdHost(args)
 	case "model":
 		return cmdModel(args)
+	case "setup":
+		return cmdSetup(*root, args)
+	case "doctor":
+		return cmdDoctor(*root, args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -152,7 +160,7 @@ func run(args []string) error {
 	case "ask":
 		return cmdAsk(ctx, k, args)
 	case "remember":
-		return cmdRemember(k, args)
+		return cmdRemember(ctx, k, args)
 	case "analyze":
 		a, err := k.Analyze(ctx)
 		if err != nil {
@@ -269,12 +277,13 @@ func printGaps(a *kb.Analysis) {
 	}
 }
 
-func cmdRemember(k *kb.KB, args []string) error {
+func cmdRemember(ctx context.Context, k *kb.KB, args []string) error {
 	fs := flag.NewFlagSet("remember", flag.ContinueOnError)
 	title := fs.String("title", "", "titre court")
 	tags := fs.String("tags", "", "tags séparés par des virgules")
+	replaces := fs.String("replaces", "", "mémoires que ce fait remplace, séparées par des virgules")
 	if err := fs.Parse(reorder(args)); err != nil || fs.NArg() == 0 {
-		return errors.New(`usage : kb remember "le fait à retenir" [-title titre] [-tags a,b]`)
+		return errors.New(`usage : kb remember "le fait à retenir" [-title titre] [-tags a,b] [-replaces memories/…]`)
 	}
 	text := strings.Join(fs.Args(), " ")
 	if text == "-" {
@@ -290,14 +299,23 @@ func cmdRemember(k *kb.KB, args []string) error {
 			tagList = append(tagList, t)
 		}
 	}
-	id, existed, err := k.Remember(text, *title, tagList, "cli")
+	var rep []string
+	for _, r := range strings.Split(*replaces, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			rep = append(rep, r)
+		}
+	}
+	res, err := k.Remember(ctx, kb.Memory{Text: text, Title: *title, Tags: tagList, Source: "cli", Replaces: rep})
 	if err != nil {
 		return err
 	}
-	if existed {
-		fmt.Printf("Déjà en mémoire : docs/%s.md\n", id)
-	} else {
-		fmt.Printf("Mémoire enregistrée : docs/%s.md\n", id)
+	if res.Existed {
+		fmt.Printf("Déjà en mémoire : docs/%s.md\n", res.ID)
+		return nil
+	}
+	fmt.Printf("Mémoire enregistrée : docs/%s.md\n", res.ID)
+	for _, old := range res.Replaced {
+		fmt.Printf("  remplace %s, gardée dans l'historique\n", old)
 	}
 	return nil
 }
@@ -346,9 +364,10 @@ func cmdSearch(ctx context.Context, k *kb.KB, args []string) error {
 	fs.StringVar(&f.Lang, "lang", "", "")
 	fs.StringVar(&f.Product, "product", "", "")
 	fs.StringVar(&f.Tag, "tag", "", "")
+	fs.BoolVar(&f.History, "history", false, "inclure les mémoires remplacées")
 	n := fs.Int("n", 5, "nombre de résultats")
 	if err := fs.Parse(reorder(args)); err != nil || fs.NArg() == 0 {
-		return errors.New("usage : kb search <mots> [-lang fr] [-product x] [-tag y] [-n 5]")
+		return errors.New("usage : kb search <mots> [-lang fr] [-product x] [-tag y] [-n 5] [-history]")
 	}
 	hits, err := k.Search(ctx, strings.Join(fs.Args(), " "), f, *n)
 	if err != nil {
