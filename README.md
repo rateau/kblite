@@ -1,4 +1,4 @@
-# kblite
+# kblite : SQlite for AI memories
 
 [![CI](https://github.com/rateau/kblite/actions/workflows/ci.yml/badge.svg)](https://github.com/rateau/kblite/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-64748b)
