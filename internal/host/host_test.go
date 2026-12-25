@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rateau/kblite/internal/kb"
 	"github.com/rateau/kblite/internal/vault"
 )
 
@@ -191,5 +192,62 @@ func TestMCPBehindProxy(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 200 || !strings.Contains(string(out), "serverInfo") {
 		t.Fatalf("MCP derrière le proxy : %d %s", res.StatusCode, out)
+	}
+}
+
+// ServeBase sert la base désignée par le frontal, avec le jeton de la base à
+// la place de celui reçu ; Remove referme la base et efface son dossier.
+func TestServeBaseAndRemove(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KB_LLM_MODEL", "")
+	t.Setenv("KB_EMBED_MODEL", "")
+	dir := t.TempDir()
+	a, err := Create(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(dir, "kblite.test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	serve := func(id, method, path, body string) (int, string) {
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, "http://4821-mira-lumia.memor.test"+path, rd)
+		req.Header.Set("Authorization", "Bearer mk_cle_du_frontal")
+		w := httptest.NewRecorder()
+		h.ServeBase(w, req, id)
+		return w.Code, w.Body.String()
+	}
+	if code, body := serve(a.ID, "POST", "/api/docs", `{"title": "Stack", "body": "Go et SQLite."}`); code != http.StatusOK {
+		t.Fatalf("écriture par le frontal : %d %s", code, body)
+	}
+	if code, body := serve(a.ID, "GET", "/api/docs/stack", ""); code != http.StatusOK || !strings.Contains(body, "SQLite") {
+		t.Fatalf("lecture par le frontal : %d %s", code, body)
+	}
+	if code, _ := serve("zzzz-zzzz-zzzz", "GET", "/api/docs", ""); code != http.StatusNotFound {
+		t.Fatalf("base absente : %d", code)
+	}
+
+	var n int
+	if err := h.With(a.ID, func(k *kb.KB) error { n = len(k.Cfg.Token); return nil }); err != nil || n == 0 {
+		t.Fatalf("With : %v", err)
+	}
+	if err := h.Remove(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.Dir); !os.IsNotExist(err) {
+		t.Fatalf("dossier encore là : %v", err)
+	}
+	if code, _ := serve(a.ID, "GET", "/api/docs", ""); code != http.StatusNotFound {
+		t.Fatalf("base supprimée encore servie : %d", code)
+	}
+	if err := h.Remove("../etc"); err == nil {
+		t.Fatal("identifiant invalide accepté")
 	}
 }

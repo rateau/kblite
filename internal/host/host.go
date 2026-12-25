@@ -351,3 +351,60 @@ func List(dir string) ([]string, error) {
 	}
 	return ids, nil
 }
+
+// ServeBase sert la requête avec la base id, pour un frontal qui a déjà
+// authentifié l'appelant (memor.to). Le jeton de la base remplace l'en-tête
+// Authorization reçu : l'appelant n'a jamais besoin de le connaître.
+// L'identifiant n'est pas lu dans le nom d'hôte.
+func (h *Host) ServeBase(w http.ResponseWriter, r *http.Request, id string) {
+	t, err := h.acquire(id)
+	if errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "base inconnue", http.StatusNotFound)
+		return
+	} else if err != nil {
+		log.Printf("base %s : %v", id, err)
+		http.Error(w, "base indisponible", http.StatusServiceUnavailable)
+		return
+	}
+	defer h.release(t)
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+t.k.Cfg.Token)
+	t.handler.ServeHTTP(w, r)
+}
+
+// With ouvre la base id si besoin et appelle fn avec elle (export,
+// maintenance). La base reste marquée en cours d'utilisation pendant fn.
+func (h *Host) With(id string, fn func(*kb.KB) error) error {
+	t, err := h.acquire(id)
+	if err != nil {
+		return err
+	}
+	defer h.release(t)
+	return fn(t.k)
+}
+
+// Remove referme la base id si elle est ouverte et supprime son dossier :
+// données, index et trousseau. Une requête en cours la garde ouverte
+// jusqu'à sa fin ; Remove renvoie une erreur plutôt que de l'interrompre.
+func (h *Host) Remove(id string) error {
+	if _, err := kb.ParseBaseID(id); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	if t, ok := h.open[id]; ok {
+		if t.inflight > 0 || t.k == nil {
+			h.mu.Unlock()
+			return errors.New("base en cours d'utilisation, réessayer")
+		}
+		h.closeLocked(id)
+	}
+	h.mu.Unlock()
+	dir := filepath.Join(h.Dir, id)
+	// Renommer d'abord : une requête qui arriverait pendant l'effacement ne
+	// trouve plus la base au lieu d'en ouvrir une moitié.
+	gone := filepath.Join(h.Dir, ".deleted-"+id)
+	if err := os.Rename(dir, gone); err != nil {
+		return err
+	}
+	return os.RemoveAll(gone)
+}
