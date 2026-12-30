@@ -147,9 +147,21 @@ func (k *KB) newName(title string) string {
 }
 
 // Open ouvre la base et met l'index à jour.
-func Open(root string) (*KB, error) {
+func Open(root string) (*KB, error) { return openKB(root, true) }
+
+// OpenWithoutResync ouvre la base sans réindexer docs/. `kb resync` s'en
+// sert pour afficher le décompte réel du premier passage.
+func OpenWithoutResync(root string) (*KB, error) { return openKB(root, false) }
+
+func openKB(root string, resync bool) (*KB, error) {
 	cfg, err := config.Load(root)
 	if err != nil {
+		return nil, err
+	}
+	if err := cfg.CheckLLM(); err != nil {
+		return nil, err
+	}
+	if err := cfg.CheckEmbed(); err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(filepath.Join(root, "docs")); err != nil {
@@ -183,9 +195,11 @@ func Open(root string) (*KB, error) {
 			k.Embedder = e
 		}
 	}
-	if _, err := k.Resync(); err != nil {
-		store.Close()
-		return nil, err
+	if resync {
+		if _, err := k.Resync(); err != nil {
+			store.Close()
+			return nil, err
+		}
 	}
 	return k, nil
 }
@@ -288,7 +302,10 @@ func (k *KB) Add(ctx context.Context, raw, source string) (AddResult, error) {
 			res.Items = append(res.Items, it)
 		}
 	}
-	for _, q := range x.Questions {
+	for _, q := range dedupeQuestions(x.Questions) {
+		if k.questionCoveredByDuplicates(q, res.Duplicates) {
+			continue
+		}
 		k.mu.Lock()
 		it, err := k.writeItem(Item{
 			Kind: KindQuestion, Source: source,
@@ -301,6 +318,71 @@ func (k *KB) Add(ctx context.Context, raw, source string) (AddResult, error) {
 		res.Items = append(res.Items, it)
 	}
 	return res, nil
+}
+
+// dedupeQuestions drops empty or repeated questions from one extraction.
+func dedupeQuestions(qs []agent.Question) []agent.Question {
+	seen := map[string]bool{}
+	var out []agent.Question
+	for _, q := range qs {
+		key := strings.ToLower(strings.Join(strings.Fields(q.Question), " "))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, q)
+	}
+	return out
+}
+
+// questionCoveredByDuplicates skips a question whose answer is already in a
+// fiche that made the extracted entry a duplicate. The extractor only sees
+// the raw note, so it may ask for a fact the knowledge base already holds.
+func (k *KB) questionCoveredByDuplicates(q agent.Question, dups []Duplicate) bool {
+	if len(dups) == 0 {
+		return false
+	}
+	needles := significantWords(q.Question)
+	if len(needles) == 0 {
+		return false
+	}
+	for _, d := range dups {
+		doc, ok, err := k.Store.Get(d.Target)
+		if err != nil || !ok {
+			continue
+		}
+		hay := strings.ToLower(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
+		hits := 0
+		for _, w := range needles {
+			if strings.Contains(hay, w) {
+				hits++
+			}
+		}
+		if hits > 0 && hits*2 >= len(needles) {
+			return true
+		}
+	}
+	return false
+}
+
+func significantWords(s string) []string {
+	stop := map[string]bool{
+		"quel": true, "quelle": true, "quels": true, "quelles": true, "est": true, "le": true, "la": true,
+		"les": true, "un": true, "une": true, "des": true, "de": true, "du": true, "the": true, "a": true,
+		"an": true, "of": true, "is": true, "what": true, "how": true, "pour": true, "dans": true,
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r >= 'à' && r <= 'ÿ')
+	}) {
+		if len([]rune(w)) < 4 || stop[w] || seen[w] {
+			continue
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	return out
 }
 
 // Propose dépose une fiche dans inbox/. Si l'agent est disponible, il la

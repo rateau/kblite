@@ -20,9 +20,16 @@ import (
 // recherches sans bonne réponse, questions de l'agent restées sans réponse,
 // sujets très demandés mais mal couverts.
 //
-// Avec un modèle d'embeddings, les sujets viennent d'un regroupement par le
-// sens (k-means sur les vecteurs) ; sans, des tags. Le résultat est un
-// instantané rangé dans l'index : comme le reste de kb.db, il se recalcule,
+// Stratégie unique de regroupement, déterministe :
+//
+//  1. Si un modèle d'embeddings est configuré et que chaque fiche publiée a
+//     un vecteur, les sujets sont des groupes par le sens (k-means, ids triés,
+//     graines fixes).
+//  2. Sinon, chaque fiche est rangée sous son premier tag.
+//
+// Un même passage n'utilise jamais les deux méthodes. Mode vaut "sens" ou
+// "tags" ; ModeWhy explique laquelle s'applique et pourquoi. Le résultat est
+// un instantané rangé dans l'index : comme le reste de kb.db, il se recalcule,
 // et les fichiers Markdown ne sont jamais réécrits.
 
 const analysisWindowDays = 30
@@ -52,7 +59,8 @@ type Gap struct {
 
 type Analysis struct {
 	ComputedAt   string   `json:"computed_at"`
-	Mode         string   `json:"mode"` // "sens" ou "tags"
+	Mode         string   `json:"mode"`     // "sens" ou "tags"
+	ModeWhy      string   `json:"mode_why"` // pourquoi cette stratégie, en une phrase
 	WindowDays   int      `json:"window_days"`
 	Docs         int      `json:"docs"`
 	Queries      int      `json:"queries"`
@@ -97,12 +105,21 @@ func (k *KB) Analyze(ctx context.Context) (*Analysis, error) {
 		}
 	}
 
-	// 1. Sujets.
-	if len(vecs) >= 4 && len(vecs)*10 >= len(docs)*9 {
+	// 1. Sujets : une seule stratégie, documentée ci-dessus.
+	if k.Embedder != nil && len(docs) > 0 && len(vecs) == len(docs) {
 		a.Mode = "sens"
+		a.ModeWhy = "regroupés par le sens : chaque fiche a un vecteur d'embeddings"
 		a.Topics = k.topicsBySense(ctx, vecs, titles, tags)
 	} else {
 		a.Mode = "tags"
+		switch {
+		case k.Embedder == nil:
+			a.ModeWhy = "regroupés par tag : aucun modèle d'embeddings n'est configuré"
+		case len(docs) == 0:
+			a.ModeWhy = "regroupés par tag : aucune fiche à classer"
+		default:
+			a.ModeWhy = fmt.Sprintf("regroupés par tag : vecteurs incomplets (%d/%d fiches)", len(vecs), len(docs))
+		}
 		vecs = nil
 		a.Topics = topicsByTags(docs)
 	}
@@ -471,7 +488,9 @@ func topicsByTags(docs []Hit) []*Topic {
 	}
 	for _, t := range topics {
 		t.ID = topicID([]string{"tag:" + strings.ToLower(t.Name)})
+		sort.Strings(t.Docs)
 	}
+	sort.Slice(topics, func(i, j int) bool { return topics[i].Name < topics[j].Name })
 	return topics
 }
 

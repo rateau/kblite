@@ -51,16 +51,18 @@ Edit `kb.json`, created by `kb init`:
 
 ```json
 {
-  "llm":   { "base_url": "https://api.openai.com/v1", "api_key": "", "model": "" },
+  "llm":   { "base_url": "", "api_key": "", "model": "" },
   "embed": { "model": "local" }
 }
 ```
 
-- `llm`: any OpenAI-compatible API (OpenAI, Mistral, vLLM…). Powers the agent and written answers.
-- `embed`: `"local"` after `kb model pull`, or an API model name.
-- Environment variables override the file: `KB_LLM_API_KEY`, `KB_LLM_MODEL`, `KB_EMBED_MODEL`, `KB_TOKEN`…
+- `llm`: any OpenAI-compatible API you choose (a local server, Mistral, vLLM, OpenAI…). Powers the agent and written answers. `base_url` is required as soon as `model` is set: kblite never falls back to a public endpoint. Set `llm.base_url` or `KB_LLM_BASE_URL`.
+- `embed`: `"local"` after `kb model pull`, or an API model name (then `embed.base_url` or the LLM URL is required).
+- Environment variables override the file: `KB_LLM_BASE_URL`, `KB_LLM_API_KEY`, `KB_LLM_MODEL`, `KB_EMBED_MODEL`, `KB_TOKEN`…
 
 Without any model, keyword search and manual editing still work.
+
+`kb analyze` groups entries with one rule: by meaning when every entry has an embedding vector, otherwise by the first tag. The CLI prints which branch ran and why.
 
 ## Use
 

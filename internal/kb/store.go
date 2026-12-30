@@ -102,10 +102,11 @@ type SyncStats struct {
 	Sealed                  int `json:"sealed,omitempty"` // fichiers en clair chiffrés au passage
 }
 
-// Resync aligne l'index sur le dossier docs. Un fichier n'est relu que si sa
-// date ou sa taille a changé, ce qui rend l'appel peu coûteux. Les fichiers
-// sont lus à travers box ; dans une base chiffrée, un fichier encore en clair
-// (déposé à la main) est chiffré sur place au passage.
+// Resync aligne l'index sur le dossier docs. Chaque fichier est relu et
+// comparé par empreinte : une date inchangée ne suffit pas, car certains
+// systèmes de fichiers ne distinguent pas deux écritures dans la même
+// seconde. Les fichiers sont lus à travers box ; dans une base chiffrée, un
+// fichier encore en clair (déposé à la main) est chiffré sur place au passage.
 func (s *Store) Resync(dir string, box *vault.Box) (SyncStats, error) {
 	var st SyncStats
 	type known struct {
@@ -157,9 +158,6 @@ func (s *Store) Resync(dir string, box *vault.Box) (SyncStats, error) {
 			return err
 		}
 		k, ok := existing[id]
-		if ok && k.mtime == info.ModTime().UnixNano() && k.size == info.Size() {
-			return nil
-		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			return err
@@ -178,12 +176,17 @@ func (s *Store) Resync(dir string, box *vault.Box) (SyncStats, error) {
 			st.Sealed++
 		}
 		// L'empreinte porte sur le texte clair : rechiffrer un fichier (rotation
-		// de clé) ne le fait pas passer pour modifié.
+		// de clé) ne le fait pas passer pour modifié. On relit toujours le
+		// fichier : certains systèmes de fichiers gardent la même date à la
+		// seconde près quand la taille ne change pas.
 		sum := sha256.Sum256(data)
 		hash := hex.EncodeToString(sum[:])
 		if ok && k.hash == hash {
-			_, err = tx.Exec(`UPDATE docs SET mtime = ?, size = ? WHERE id = ?`, info.ModTime().UnixNano(), info.Size(), id)
-			return err
+			if k.mtime != info.ModTime().UnixNano() || k.size != info.Size() {
+				_, err = tx.Exec(`UPDATE docs SET mtime = ?, size = ? WHERE id = ?`, info.ModTime().UnixNano(), info.Size(), id)
+				return err
+			}
+			return nil
 		}
 		if err := upsert(tx, ParseDoc(id, data), hash, info.ModTime(), info.Size()); err != nil {
 			return err

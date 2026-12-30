@@ -117,6 +117,8 @@ func run(args []string) error {
 		return cmdSetup(*root, args)
 	case "doctor":
 		return cmdDoctor(*root, args)
+	case "resync":
+		return cmdResync(*root)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -131,28 +133,6 @@ func run(args []string) error {
 	defer stop()
 
 	switch cmd {
-	case "resync":
-		st, err := k.Resync()
-		if err != nil {
-			return err
-		}
-		fmt.Printf("%d ajoutée(s), %d modifiée(s), %d supprimée(s)\n", st.Added, st.Updated, st.Removed)
-		if st.Sealed > 0 {
-			fmt.Printf("%d fichier(s) déposé(s) en clair, chiffré(s) au passage\n", st.Sealed)
-		}
-		if k.Embedder != nil {
-			n, err := k.SyncVectors(ctx)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("%d vecteur(s) calculé(s)\n", n)
-			t0 := time.Now()
-			if n, err := k.Store.BuildVectorIndex(k.Embedder.Model); err != nil {
-				return err
-			} else if n > 0 {
-				fmt.Printf("Index HNSW construit sur %d vecteurs en %v\n", n, time.Since(t0).Round(time.Second))
-			}
-		}
 	case "add":
 		return cmdAdd(ctx, k, args)
 	case "search":
@@ -206,6 +186,40 @@ func run(args []string) error {
 	return nil
 }
 
+// cmdResync ouvre la base sans réindexation préalable, pour que le premier
+// passage compte vraiment les fiches ajoutées.
+func cmdResync(root string) error {
+	k, err := kb.OpenWithoutResync(root)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	st, err := k.Resync()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d ajoutée(s), %d modifiée(s), %d supprimée(s)\n", st.Added, st.Updated, st.Removed)
+	if st.Sealed > 0 {
+		fmt.Printf("%d fichier(s) déposé(s) en clair, chiffré(s) au passage\n", st.Sealed)
+	}
+	if k.Embedder != nil {
+		n, err := k.SyncVectors(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%d vecteur(s) calculé(s)\n", n)
+		t0 := time.Now()
+		if n, err := k.Store.BuildVectorIndex(k.Embedder.Model); err != nil {
+			return err
+		} else if n > 0 {
+			fmt.Printf("Index HNSW construit sur %d vecteurs en %v\n", n, time.Since(t0).Round(time.Second))
+		}
+	}
+	return nil
+}
+
 func cmdAdd(ctx context.Context, k *kb.KB, args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	source := fs.String("source", "", "origine du texte")
@@ -236,9 +250,12 @@ func cmdAdd(ctx context.Context, k *kb.KB, args []string) error {
 }
 
 func printAnalysis(a *kb.Analysis) {
-	mode := "regroupés par le sens"
-	if a.Mode == "tags" {
-		mode = "regroupés par tag (pas de modèle d'embeddings)"
+	mode := a.ModeWhy
+	if mode == "" {
+		mode = "regroupés par le sens"
+		if a.Mode == "tags" {
+			mode = "regroupés par tag"
+		}
 	}
 	fmt.Printf("%d fiches, %d recherches sur %d jours, sujets %s\n\n", a.Docs, a.Queries, a.WindowDays, mode)
 	for _, t := range a.Topics {

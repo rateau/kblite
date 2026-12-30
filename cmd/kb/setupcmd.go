@@ -124,6 +124,13 @@ func cmdDoctor(root string, args []string) error {
 	}
 	check(true, "base "+cfg.ID, abs)
 
+	if err := cfg.CheckLLM(); err != nil {
+		check(false, "modèle de langage", err.Error())
+	}
+	if err := cfg.CheckEmbed(); err != nil {
+		check(false, "recherche par le sens", err.Error())
+	}
+
 	if _, err := os.Stat(filepath.Join(abs, vault.KeyringFile)); err == nil {
 		_, _, err := kb.Unlock(abs)
 		check(err == nil, "chiffrement", errText(err, "base chiffrée, identité trouvée"))
@@ -135,6 +142,9 @@ func cmdDoctor(root string, args []string) error {
 	}
 
 	k, err := kb.Open(abs)
+	if err != nil && (cfg.CheckLLM() != nil || cfg.CheckEmbed() != nil) {
+		return fmt.Errorf("%d vérification(s) en échec", failed)
+	}
 	check(err == nil, "index", errText(err, ""))
 	if err != nil {
 		return err
@@ -163,6 +173,8 @@ func cmdDoctor(root string, args []string) error {
 		check(err == nil, "recherche par le sens", errText(err, fmt.Sprintf("%s, %d dimensions", k.Embedder.Model, lenFirst(v))))
 	}
 	switch {
+	case cfg.CheckLLM() != nil:
+		// already reported above
 	case k.Agent == nil:
 		fmt.Println("· modèle de langage : désactivé (llm.model dans kb.json) ; ask renvoie la meilleure fiche")
 	case *offline:

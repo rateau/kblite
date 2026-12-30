@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type LLM struct {
@@ -60,7 +61,9 @@ const FileName = "kb.json"
 func Default() Config {
 	return Config{
 		Listen: "127.0.0.1:8080",
-		LLM:    LLM{BaseURL: "https://api.openai.com/v1"},
+		// BaseURL stays empty: kblite never contacts a public LLM endpoint
+		// unless the operator sets llm.base_url or KB_LLM_BASE_URL.
+		LLM: LLM{},
 		Analysis: Analysis{
 			LogQueries: true, RetentionDays: 90, NightlyHour: 3, GapThreshold: 0.5,
 		},
@@ -104,6 +107,30 @@ func Load(root string) (Config, error) {
 		c.Embed.APIKey = c.LLM.APIKey
 	}
 	return c, nil
+}
+
+// CheckLLM fails when a chat model is configured without an explicit API URL.
+// There is no fallback to a public provider.
+func (c Config) CheckLLM() error {
+	if strings.TrimSpace(c.LLM.Model) == "" {
+		return nil
+	}
+	if strings.TrimSpace(c.LLM.BaseURL) == "" {
+		return errors.New("llm.base_url (KB_LLM_BASE_URL) est requis dès qu'un modèle est configuré ; aucun endpoint public n'est utilisé par défaut")
+	}
+	return nil
+}
+
+// CheckEmbed fails when a remote embedding model is configured without a URL.
+func (c Config) CheckEmbed() error {
+	model := strings.TrimSpace(c.Embed.Model)
+	if model == "" || model == "local" || strings.HasPrefix(model, "local:") {
+		return nil
+	}
+	if strings.TrimSpace(c.Embed.BaseURL) == "" {
+		return errors.New("embed.base_url (KB_EMBED_BASE_URL ou KB_LLM_BASE_URL) est requis pour un modèle d'embeddings distant ; aucun endpoint public n'est utilisé par défaut")
+	}
+	return nil
 }
 
 func Write(root string, c Config) error {
