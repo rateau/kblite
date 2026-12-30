@@ -93,6 +93,17 @@ func (a *Agent) Judge(ctx context.Context, e Entry, candidates []Candidate) (Dec
 		return d, err
 	}
 	d.Decision = strings.ToLower(strings.TrimSpace(d.Decision))
+	if id := resolveCandidate(d.Target, candidates); id != "" {
+		d.Target = id
+	} else if d.Decision == "duplicate" {
+		// The model often returns the fiche title, a different case, or an
+		// unknown id. Recover a deterministic target instead of flipping to new.
+		if id := resolveCandidate(e.Title, candidates); id != "" {
+			d.Target = id
+		} else if len(candidates) == 1 {
+			d.Target = candidates[0].ID
+		}
+	}
 	valid := false
 	for _, c := range candidates {
 		if c.ID == d.Target {
@@ -109,6 +120,42 @@ func (a *Agent) Judge(ctx context.Context, e Entry, candidates []Candidate) (Dec
 		d.Decision, d.Target, d.Body = "new", "", ""
 	}
 	return d, nil
+}
+
+func resolveCandidate(target string, candidates []Candidate) string {
+	want := strings.TrimSpace(target)
+	if want == "" {
+		return ""
+	}
+	norm := normalizeLabel(want)
+	for _, c := range candidates {
+		if c.ID == want || strings.EqualFold(c.ID, want) {
+			return c.ID
+		}
+	}
+	for _, c := range candidates {
+		if normalizeLabel(c.Title) == norm {
+			return c.ID
+		}
+		for _, a := range c.Aliases {
+			if normalizeLabel(a) == norm {
+				return c.ID
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeLabel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	repl := strings.NewReplacer(
+		"à", "a", "â", "a", "ä", "a", "á", "a",
+		"ç", "c", "é", "e", "è", "e", "ê", "e", "ë", "e",
+		"í", "i", "ì", "i", "î", "i", "ï", "i",
+		"ó", "o", "ò", "o", "ô", "o", "ö", "o",
+		"ú", "u", "ù", "u", "û", "u", "ü", "u",
+	)
+	return strings.Join(strings.Fields(repl.Replace(s)), " ")
 }
 
 const namePrompt = `You name a group of knowledge-base entries for a topic map.

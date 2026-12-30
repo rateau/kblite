@@ -42,6 +42,11 @@ type KB struct {
 	vecMu sync.Mutex // calcul des vecteurs
 	anaMu sync.Mutex // analyse des sujets et des trous
 	bg    sync.WaitGroup
+
+	docVecMu    sync.Mutex
+	docVecGen   int
+	docVecModel string
+	docVecs     map[string][]float32
 }
 
 // Erreurs que les façades traduisent en codes HTTP.
@@ -158,11 +163,14 @@ func openKB(root string, resync bool) (*KB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.LegacyPublicLLMCleared() {
+		fmt.Fprintf(os.Stderr, "kb.json : ancien base_url public hérité de kb init effacé ; renseignez llm.base_url, ou allow_public_llm=true / KB_ALLOW_PUBLIC_LLM=1 pour un endpoint public\n")
+	}
 	if err := cfg.CheckLLM(); err != nil {
-		return nil, err
+		log.Printf("modèle de langage désactivé : %v ; search et resync restent en mots-clés", err)
 	}
 	if err := cfg.CheckEmbed(); err != nil {
-		return nil, err
+		log.Printf("recherche par le sens désactivée : %v ; mots-clés seuls", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "docs")); err != nil {
 		return nil, fmt.Errorf("pas de base dans %s : lance d'abord `kb init`", root)
@@ -184,10 +192,10 @@ func openKB(root string, resync bool) (*KB, error) {
 		return nil, err
 	}
 	k := &KB{Root: root, Cfg: cfg, Store: store, Box: box, Keyring: kr}
-	if cfg.LLM.Model != "" {
+	if cfg.LLM.Model != "" && cfg.CheckLLM() == nil {
 		k.Agent = &agent.Agent{LLM: agent.NewClient(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model)}
 	}
-	if cfg.Embed.Model != "" {
+	if cfg.Embed.Model != "" && cfg.CheckEmbed() == nil {
 		e, err := newEmbedder(root, cfg.Embed)
 		if err != nil {
 			log.Printf("recherche par le sens désactivée : %v", err)
@@ -276,6 +284,9 @@ type AddResult struct {
 func (k *KB) Add(ctx context.Context, raw, source string) (AddResult, error) {
 	res := AddResult{Items: []Item{}, Duplicates: []Duplicate{}}
 	if k.Agent == nil {
+		if err := k.Cfg.CheckLLM(); err != nil {
+			return res, err
+		}
 		return res, ErrNoAgent
 	}
 	if strings.TrimSpace(raw) == "" {
@@ -344,17 +355,20 @@ func (k *KB) questionCoveredByDuplicates(q agent.Question, dups []Duplicate) boo
 	}
 	needles := significantWords(q.Question)
 	if len(needles) == 0 {
-		return false
+		// A duplicate already answers a question with no content words
+		// ("Préavis ?" still has one; empty leftovers are covered).
+		return true
 	}
 	for _, d := range dups {
 		doc, ok, err := k.Store.Get(d.Target)
 		if err != nil || !ok {
 			continue
 		}
-		hay := strings.ToLower(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
+		hayWords := significantWords(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
+		hay := foldText(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
 		hits := 0
 		for _, w := range needles {
-			if strings.Contains(hay, w) {
+			if wordCovered(w, hay, hayWords) {
 				hits++
 			}
 		}
@@ -365,16 +379,50 @@ func (k *KB) questionCoveredByDuplicates(q agent.Question, dups []Duplicate) boo
 	return false
 }
 
+func foldText(s string) string {
+	return accents.Replace(strings.ToLower(s))
+}
+
+func wordCovered(needle, hay string, hayWords []string) bool {
+	if strings.Contains(hay, needle) {
+		return true
+	}
+	for _, w := range hayWords {
+		if stemMatch(needle, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func stemMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	n := len(ra)
+	if len(rb) < n {
+		n = len(rb)
+	}
+	if n < 5 {
+		return false
+	}
+	return string(ra[:n]) == string(rb[:n]) || strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
 func significantWords(s string) []string {
 	stop := map[string]bool{
 		"quel": true, "quelle": true, "quels": true, "quelles": true, "est": true, "le": true, "la": true,
 		"les": true, "un": true, "une": true, "des": true, "de": true, "du": true, "the": true, "a": true,
 		"an": true, "of": true, "is": true, "what": true, "how": true, "pour": true, "dans": true,
+		"combien": true, "temps": true, "faut": true, "delai": true, "duree": true, "avec": true,
+		"comment": true, "when": true, "does": true, "have": true,
+		"this": true, "that": true, "from": true, "your": true, "mon": true, "ma": true, "mes": true,
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r >= 'à' && r <= 'ÿ')
+	for _, w := range strings.FieldsFunc(foldText(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
 	}) {
 		if len([]rune(w)) < 4 || stop[w] || seen[w] {
 			continue
@@ -383,6 +431,19 @@ func significantWords(s string) []string {
 		out = append(out, w)
 	}
 	return out
+}
+
+func matchingCandidate(e agent.Entry, candidates []agent.Candidate) string {
+	want := foldText(e.Title)
+	if want == "" {
+		return ""
+	}
+	for _, c := range candidates {
+		if foldText(c.Title) == want {
+			return c.ID
+		}
+	}
+	return ""
 }
 
 // Propose dépose une fiche dans inbox/. Si l'agent est disponible, il la
@@ -399,6 +460,9 @@ func (k *KB) Propose(ctx context.Context, e agent.Entry, source string) (Item, *
 		candidates, err := k.candidates(ctx, e)
 		if err != nil {
 			return Item{}, nil, err
+		}
+		if id := matchingCandidate(e, candidates); id != "" {
+			return Item{}, &Duplicate{Title: e.Title, Target: id, Reason: "même titre qu'une fiche existante"}, nil
 		}
 		if len(candidates) > 0 {
 			d, err := k.Agent.Judge(ctx, e, candidates)

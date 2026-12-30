@@ -33,6 +33,47 @@ func TestCLIResyncCountsFirstIndex(t *testing.T) {
 	}
 }
 
+func TestCLISearchAndResyncWorkWithoutLLMURL(t *testing.T) {
+	t.Setenv("KB_LLM_MODEL", "local-model")
+	t.Setenv("KB_LLM_BASE_URL", "")
+	t.Setenv("KB_EMBED_MODEL", "")
+	root := t.TempDir()
+	if err := kbInitForTest(t, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"-root", root, "search", "fiche"}); err != nil {
+		t.Fatalf("search must fall back to keywords: %v", err)
+	}
+	if err := run([]string{"-root", root, "resync"}); err != nil {
+		t.Fatalf("resync must work without an LLM URL: %v", err)
+	}
+}
+
+func TestCLIDoctorReportsLegacyPublicLLMCleared(t *testing.T) {
+	t.Setenv("KB_LLM_MODEL", "")
+	t.Setenv("KB_LLM_BASE_URL", "")
+	t.Setenv("KB_ALLOW_PUBLIC_LLM", "")
+	t.Setenv("KB_EMBED_MODEL", "")
+	root := t.TempDir()
+	if err := kbInitForTest(t, root); err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte(`{"id":"k7m2-9qdx-h4fn","llm":{"base_url":"https://api.openai.com/v1","model":""}}` + "\n")
+	if err := os.WriteFile(filepath.Join(root, "kb.json"), legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() {
+		_ = cmdDoctor(root, []string{"-offline"})
+	})
+	if !strings.Contains(out, "ancien défaut public") && !strings.Contains(out, "base_url") {
+		t.Fatalf("doctor should report the cleared legacy URL:\n%s", out)
+	}
+	raw, _ := os.ReadFile(filepath.Join(root, "kb.json"))
+	if strings.Contains(string(raw), "api.openai.com") {
+		t.Fatalf("doctor/open should have rewritten kb.json:\n%s", raw)
+	}
+}
+
 func TestCLIDoctorReportsMissingLLMBaseURL(t *testing.T) {
 	t.Setenv("KB_LLM_MODEL", "local-model")
 	t.Setenv("KB_LLM_BASE_URL", "")

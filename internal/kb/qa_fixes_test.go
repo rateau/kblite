@@ -3,6 +3,7 @@ package kb
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,125 @@ func TestJudgeReasonUsesNoteLanguage(t *testing.T) {
 	}
 	if !strings.Contains(items[0].Reason, "Déjà") && !looksFrench(items[0].Reason) {
 		t.Fatalf("proposal reason should be in the note language (fr), got %q", items[0].Reason)
+	}
+}
+
+func TestAddDuplicateQuestionsStayDroppedAcrossLLMWording(t *testing.T) {
+	// Reproduces the QA 4/6 path: the extractor is classified duplicate, but
+	// question wording and judge target ids vary from run to run. Coverage
+	// must not depend on a lucky phrasing or an exact candidate id.
+	wordings := []string{
+		"Quel est le préavis de résiliation ?",
+		"Quel est le délai de préavis ?",
+		"Combien de temps faut-il pour résilier ?",
+		"Combien de temps de préavis pour résilier ?",
+		"Y a-t-il un préavis ?",
+		"Préavis ?",
+	}
+	targets := []string{"resilier", "Comment résilier mon abonnement ?", "resilier", "RESILIER", "resilier", "fiche-inconnue"}
+	for i := 0; i < 6; i++ {
+		i := i
+		llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Messages []struct{ Content string } `json:"messages"`
+			}
+			json.NewDecoder(r.Body).Decode(&req)
+			system := req.Messages[0].Content
+			var out string
+			if strings.HasPrefix(system, "You turn raw") {
+				out = fmt.Sprintf(`{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
+				 "questions":[{"question":%q,"context":"Le ticket ne précise pas le préavis."}]}`, wordings[i])
+			} else {
+				out = fmt.Sprintf(`{"decision":"duplicate","target":%q,"reason":"Déjà couvert."}`, targets[i])
+			}
+			b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
+			w.Write(b)
+		}))
+		t.Setenv("KB_LLM_BASE_URL", llm.URL)
+		t.Setenv("KB_LLM_MODEL", "test")
+		t.Setenv("KB_EMBED_MODEL", "")
+
+		root := t.TempDir()
+		if err := Init(root); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(root, "docs", "resilier.md"),
+			[]byte("---\ntitle: Comment résilier mon abonnement ?\ntags: [facturation]\nlang: fr\n---\nDepuis l'espace client, avec un préavis d'un mois.\n"), 0o644)
+		k, err := Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := k.Add(context.Background(), "Je veux résilier, quel préavis ?", "ticket")
+		if err != nil {
+			k.Close()
+			llm.Close()
+			t.Fatal(err)
+		}
+		if len(res.Duplicates) != 1 {
+			k.Close()
+			llm.Close()
+			t.Fatalf("run %d: expected a deterministic duplicate, got items=%+v dups=%+v", i, res.Items, res.Duplicates)
+		}
+		for _, it := range res.Items {
+			if it.Kind == KindQuestion {
+				k.Close()
+				llm.Close()
+				t.Fatalf("run %d: question kept after duplicate (%q): %+v", i, wordings[i], it)
+			}
+		}
+		k.Close()
+		llm.Close()
+	}
+}
+
+func TestAddKeepsQuestionNotCoveredByDuplicate(t *testing.T) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		system := req.Messages[0].Content
+		var out string
+		if strings.HasPrefix(system, "You turn raw") {
+			out = `{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
+			 "questions":[{"question":"Quel est le tarif de résiliation ?","context":"Le ticket demande le prix."}]}`
+		} else {
+			out = `{"decision":"duplicate","target":"resilier","reason":"Déjà couvert."}`
+		}
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
+		w.Write(b)
+	}))
+	defer llm.Close()
+	t.Setenv("KB_LLM_BASE_URL", llm.URL)
+	t.Setenv("KB_LLM_MODEL", "test")
+	t.Setenv("KB_EMBED_MODEL", "")
+
+	root := t.TempDir()
+	if err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "docs", "resilier.md"),
+		[]byte("---\ntitle: Comment résilier mon abonnement ?\ntags: [facturation]\nlang: fr\n---\nDepuis l'espace client, avec un préavis d'un mois.\n"), 0o644)
+	k, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	res, err := k.Add(context.Background(), "Je veux résilier, quel tarif ?", "ticket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Duplicates) != 1 {
+		t.Fatalf("duplicates: %+v", res.Duplicates)
+	}
+	kept := false
+	for _, it := range res.Items {
+		if it.Kind == KindQuestion && strings.Contains(it.Doc.Title, "tarif") {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("uncovered question about tarif should be kept: %+v", res.Items)
 	}
 }
 
@@ -217,6 +337,37 @@ func TestAnalyzeGroupingIsDeterministicAndExplained(t *testing.T) {
 	}
 	if topicFingerprint(a1) != topicFingerprint(a2) {
 		t.Fatalf("grouping changed between runs:\n%s\n%s", topicFingerprint(a1), topicFingerprint(a2))
+	}
+}
+
+func TestAnalyzeDoesNotCallEmbedderWhenVectorsExist(t *testing.T) {
+	var fail atomic.Bool
+	var calls atomic.Int32
+	emb := fakeEmbeddings(t, &fail, &calls)
+	defer emb.Close()
+	t.Setenv("KB_LLM_MODEL", "")
+	t.Setenv("KB_EMBED_BASE_URL", emb.URL)
+	t.Setenv("KB_EMBED_MODEL", "fake-embed")
+
+	root := t.TempDir()
+	Init(root)
+	writeDoc(t, root, "exporter", "Exporter mes factures", "facturation", "Menu Facturation, bouton Exporter.")
+	writeDoc(t, root, "horaires", "Horaires du support", "support", "Du lundi au vendredi.")
+	k, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	ctx := context.Background()
+	if _, err := k.SyncVectors(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	if _, err := k.Analyze(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != before {
+		t.Fatalf("analyze called the embedder %d extra time(s) while vectors already existed", calls.Load()-before)
 	}
 }
 

@@ -124,6 +124,11 @@ func cmdDoctor(root string, args []string) error {
 	}
 	check(true, "base "+cfg.ID, abs)
 
+	if cfg.LegacyPublicLLMCleared() {
+		fmt.Println("· llm.base_url : ancien défaut public hérité de kb init effacé")
+	} else if strings.TrimSpace(cfg.LLM.BaseURL) == config.LegacyPublicLLMBaseURL {
+		fmt.Println("· llm.base_url : endpoint public conservé (allow_public_llm ou KB_ALLOW_PUBLIC_LLM)")
+	}
 	if err := cfg.CheckLLM(); err != nil {
 		check(false, "modèle de langage", err.Error())
 	}

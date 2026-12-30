@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +24,60 @@ func TestOpenFailsWhenLLMModelHasNoBaseURL(t *testing.T) {
 	if strings.Contains(string(raw), "api.openai.com") {
 		t.Fatalf("kb init wrote a public LLM endpoint:\n%s", raw)
 	}
-	_, err = Open(root)
-	if err == nil {
-		t.Fatal("Open must fail when the LLM model is set without a base URL")
+	k, err := Open(root)
+	if err != nil {
+		t.Fatalf("search/resync must still open without an LLM URL: %v", err)
 	}
-	if !strings.Contains(err.Error(), "base_url") && !strings.Contains(err.Error(), "KB_LLM_BASE_URL") {
+	defer k.Close()
+	if k.Agent != nil {
+		t.Fatal("LLM agent must stay disabled without a base URL")
+	}
+	if _, err := k.Search(context.Background(), "fiche", Filter{}, 5); err != nil {
+		t.Fatalf("keyword search: %v", err)
+	}
+	if _, err := k.Resync(); err != nil {
+		t.Fatalf("resync: %v", err)
+	}
+	if _, err := k.Add(context.Background(), "note", ""); err == nil {
+		t.Fatal("add must fail when the LLM model has no base URL")
+	} else if !strings.Contains(err.Error(), "base_url") && !strings.Contains(err.Error(), "KB_LLM_BASE_URL") {
 		t.Fatalf("error should name the missing URL: %v", err)
+	}
+}
+
+func TestLegacyOpenAIDefaultIsClearedUnlessOptedIn(t *testing.T) {
+	t.Setenv("KB_LLM_MODEL", "")
+	t.Setenv("KB_LLM_BASE_URL", "")
+	t.Setenv("KB_ALLOW_PUBLIC_LLM", "")
+	root := t.TempDir()
+	if err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte(`{"id":"k7m2-9qdx-h4fn","llm":{"base_url":"https://api.openai.com/v1","api_key":"","model":"gpt-test"}}` + "\n")
+	if err := os.WriteFile(filepath.Join(root, "kb.json"), legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Close()
+	raw, _ := os.ReadFile(filepath.Join(root, "kb.json"))
+	if strings.Contains(string(raw), "api.openai.com") {
+		t.Fatalf("legacy default was not cleared:\n%s", raw)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "kb.json"), []byte(`{"id":"k7m2-9qdx-h4fn","allow_public_llm":true,"llm":{"base_url":"https://api.openai.com/v1","model":""}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err = Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Close()
+	raw, _ = os.ReadFile(filepath.Join(root, "kb.json"))
+	if !strings.Contains(string(raw), "api.openai.com") {
+		t.Fatal("explicit allow_public_llm must keep the public URL")
 	}
 }
 
@@ -58,7 +107,10 @@ func TestRepoHasNoHardcodedOpenAIEndpoint(t *testing.T) {
 			return err
 		}
 		if strings.Contains(string(data), "api.openai.com") {
-			t.Errorf("%s still hard-codes api.openai.com", p)
+			// The legacy default may appear only as the migration sentinel.
+			if filepath.Base(p) != "config.go" {
+				t.Errorf("%s still hard-codes api.openai.com", p)
+			}
 		}
 		return nil
 	})

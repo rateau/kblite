@@ -194,6 +194,7 @@ func cmdResync(root string) error {
 		return err
 	}
 	defer k.Close()
+	warnKeywordFallback(k)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, err := k.Resync()
@@ -375,7 +376,17 @@ func cmdAsk(ctx context.Context, k *kb.KB, args []string) error {
 	return nil
 }
 
+func warnKeywordFallback(k *kb.KB) {
+	if err := k.Cfg.CheckLLM(); err != nil {
+		fmt.Fprintf(os.Stderr, "attention : %v ; recherche par mots-clés seulement\n", err)
+	}
+	if err := k.Cfg.CheckEmbed(); err != nil {
+		fmt.Fprintf(os.Stderr, "attention : %v ; recherche par mots-clés seulement\n", err)
+	}
+}
+
 func cmdSearch(ctx context.Context, k *kb.KB, args []string) error {
+	warnKeywordFallback(k)
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	var f kb.Filter
 	fs.StringVar(&f.Lang, "lang", "", "")

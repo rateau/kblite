@@ -22,9 +22,9 @@ import (
 //
 // Stratégie unique de regroupement, déterministe :
 //
-//  1. Si un modèle d'embeddings est configuré et que chaque fiche publiée a
-//     un vecteur, les sujets sont des groupes par le sens (k-means, ids triés,
-//     graines fixes).
+//  1. Si un modèle d'embeddings est configuré, qu'au moins 4 fiches ont un
+//     vecteur et qu'elles couvrent au moins 90 % des fiches publiées, les
+//     sujets sont des groupes par le sens (k-means, ids triés, graines fixes).
 //  2. Sinon, chaque fiche est rangée sous son premier tag.
 //
 // Un même passage n'utilise jamais les deux méthodes. Mode vaut "sens" ou
@@ -81,8 +81,16 @@ func (k *KB) Analyze(ctx context.Context) (*Analysis, error) {
 	if err := k.Store.purgeQueries(k.Cfg.Analysis.RetentionDays); err != nil {
 		return nil, err
 	}
-	if _, err := k.SyncVectors(ctx); err != nil {
-		log.Printf("analyse : vecteurs incomplets : %v", err)
+	if k.Embedder != nil {
+		missing, err := k.Store.MissingVectors(k.Embedder.Model, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
+			if _, err := k.SyncVectors(ctx); err != nil {
+				log.Printf("analyse : vecteurs incomplets : %v", err)
+			}
+		}
 	}
 	docs, err := k.Store.List(Filter{Kind: KindDoc})
 	if err != nil {
@@ -100,15 +108,15 @@ func (k *KB) Analyze(ctx context.Context) (*Analysis, error) {
 	}
 	var vecs map[string][]float32
 	if k.Embedder != nil {
-		if vecs, err = k.Store.docVectors(k.Embedder.Model); err != nil {
+		if vecs, err = k.docVectorsCached(); err != nil {
 			return nil, err
 		}
 	}
 
 	// 1. Sujets : une seule stratégie, documentée ci-dessus.
-	if k.Embedder != nil && len(docs) > 0 && len(vecs) == len(docs) {
+	if k.Embedder != nil && len(vecs) >= 4 && len(vecs)*10 >= len(docs)*9 {
 		a.Mode = "sens"
-		a.ModeWhy = "regroupés par le sens : chaque fiche a un vecteur d'embeddings"
+		a.ModeWhy = "regroupés par le sens : au moins 4 fiches ont un vecteur et elles couvrent au moins 90 % des fiches"
 		a.Topics = k.topicsBySense(ctx, vecs, titles, tags)
 	} else {
 		a.Mode = "tags"
@@ -117,6 +125,8 @@ func (k *KB) Analyze(ctx context.Context) (*Analysis, error) {
 			a.ModeWhy = "regroupés par tag : aucun modèle d'embeddings n'est configuré"
 		case len(docs) == 0:
 			a.ModeWhy = "regroupés par tag : aucune fiche à classer"
+		case len(vecs) < 4:
+			a.ModeWhy = fmt.Sprintf("regroupés par tag : moins de 4 fiches vectorisées (%d/%d)", len(vecs), len(docs))
 		default:
 			a.ModeWhy = fmt.Sprintf("regroupés par tag : vecteurs incomplets (%d/%d fiches)", len(vecs), len(docs))
 		}
@@ -326,6 +336,30 @@ func (k *KB) DismissGap(key string) error {
 	}
 	a.Gaps = kept
 	return k.saveAnalysis(a)
+}
+
+// docVectorsCached returns published-doc vectors, reusing the last load while
+// the vector table generation is unchanged. Analyze must not re-read blobs
+// or call the embedder when every fiche is already stored.
+func (k *KB) docVectorsCached() (map[string][]float32, error) {
+	if k.Embedder == nil {
+		return nil, nil
+	}
+	var gen int
+	if err := k.Store.db.QueryRow(`SELECT gen FROM vector_gen WHERE id = 1`).Scan(&gen); err != nil {
+		return nil, err
+	}
+	k.docVecMu.Lock()
+	defer k.docVecMu.Unlock()
+	if k.docVecs != nil && k.docVecGen == gen && k.docVecModel == k.Embedder.Model {
+		return k.docVecs, nil
+	}
+	vecs, err := k.Store.docVectors(k.Embedder.Model)
+	if err != nil {
+		return nil, err
+	}
+	k.docVecs, k.docVecGen, k.docVecModel = vecs, gen, k.Embedder.Model
+	return vecs, nil
 }
 
 // recentQueriesWithVectors charge les recherches de la fenêtre et calcule, si
