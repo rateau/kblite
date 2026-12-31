@@ -2,6 +2,8 @@ package kb
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -302,21 +304,60 @@ func (k *KB) Add(ctx context.Context, raw, source string) (AddResult, error) {
 		hits, _ := k.Store.Search(e.Title, Filter{Kind: KindDoc}, 1)
 		k.LogQuery(e.Title, SourceTicket, hits)
 	}
+	var exactN, nearN, updateN, newN int
+	var cover []agent.Candidate
 	for _, e := range x.Entries {
-		it, dup, err := k.Propose(ctx, e, source)
+		it, dup, kind, err := k.proposeClassified(ctx, e, source)
 		if err != nil {
 			return res, err
 		}
-		if dup != nil {
+		switch kind {
+		case classExact:
+			exactN++
 			res.Duplicates = append(res.Duplicates, *dup)
-		} else {
+		case classNear:
+			nearN++
+			res.Duplicates = append(res.Duplicates, *dup)
+			if d, ok := k.docCandidate(dup.Target); ok {
+				cover = append(cover, d)
+			}
+		case classUpdate:
+			updateN++
+			res.Items = append(res.Items, it)
+			if d, ok := k.docCandidate(it.Target); ok {
+				cover = append(cover, d)
+			}
+		default:
+			newN++
 			res.Items = append(res.Items, it)
 		}
 	}
-	for _, q := range dedupeQuestions(x.Questions) {
-		if k.questionCoveredByDuplicates(q, res.Duplicates) {
-			continue
+	qs := dedupeQuestions(x.Questions)
+	writeQ := qs
+	switch {
+	case len(qs) == 0:
+		writeQ = nil
+	case exactN > 0 && nearN == 0 && updateN == 0 && newN == 0:
+		// Exact duplicate: write no extractor questions, and do not call the LLM.
+		writeQ = nil
+	case nearN > 0 || updateN > 0:
+		ids, err := k.Agent.Unanswered(ctx, qs, cover)
+		if err != nil {
+			writeQ = nil
+			break
 		}
+		keep := map[string]bool{}
+		for _, id := range ids {
+			keep[id] = true
+		}
+		writeQ = nil
+		for i, q := range qs {
+			if keep[fmt.Sprintf("q%d", i)] {
+				writeQ = append(writeQ, q)
+			}
+		}
+	}
+	for _, q := range writeQ {
 		k.mu.Lock()
 		it, err := k.writeItem(Item{
 			Kind: KindQuestion, Source: source,
@@ -346,137 +387,136 @@ func dedupeQuestions(qs []agent.Question) []agent.Question {
 	return out
 }
 
-// questionCoveredByDuplicates skips a question whose answer is already in a
-// fiche that made the extracted entry a duplicate. The extractor only sees
-// the raw note, so it may ask for a fact the knowledge base already holds.
-func (k *KB) questionCoveredByDuplicates(q agent.Question, dups []Duplicate) bool {
-	if len(dups) == 0 {
-		return false
-	}
-	needles := significantWords(q.Question)
-	if len(needles) == 0 {
-		// A duplicate already answers a question with no content words
-		// ("Préavis ?" still has one; empty leftovers are covered).
-		return true
-	}
-	for _, d := range dups {
-		doc, ok, err := k.Store.Get(d.Target)
-		if err != nil || !ok {
-			continue
-		}
-		hayWords := significantWords(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
-		hay := foldText(doc.Title + " " + doc.Body + " " + strings.Join(doc.Aliases, " "))
-		hits := 0
-		for _, w := range needles {
-			if wordCovered(w, hay, hayWords) {
-				hits++
-			}
-		}
-		if hits > 0 && hits*2 >= len(needles) {
-			return true
-		}
-	}
-	return false
-}
-
 func foldText(s string) string {
 	return accents.Replace(strings.ToLower(s))
 }
 
-func wordCovered(needle, hay string, hayWords []string) bool {
-	if strings.Contains(hay, needle) {
-		return true
+func normalizeContent(s string) string {
+	return strings.Join(strings.Fields(foldText(s)), " ")
+}
+
+func contentHash(title, body string) string {
+	sum := sha256.Sum256([]byte(normalizeContent(title) + "\n" + normalizeContent(body)))
+	return hex.EncodeToString(sum[:])
+}
+
+func bodyHash(body string) string {
+	sum := sha256.Sum256([]byte(normalizeContent(body)))
+	return hex.EncodeToString(sum[:])
+}
+
+const (
+	classNew = iota
+	classExact
+	classNear
+	classUpdate
+)
+
+func (k *KB) publishedDocs() ([]Doc, error) {
+	hits, err := k.Store.List(Filter{Kind: KindDoc})
+	if err != nil {
+		return nil, err
 	}
-	for _, w := range hayWords {
-		if stemMatch(needle, w) {
-			return true
+	var docs []Doc
+	for _, h := range hits {
+		d, ok, err := k.Store.Get(h.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			docs = append(docs, d)
 		}
 	}
-	return false
+	return docs, nil
 }
 
-func stemMatch(a, b string) bool {
-	if a == b {
-		return true
+func (k *KB) exactDuplicate(e agent.Entry) (Doc, bool, error) {
+	docs, err := k.publishedDocs()
+	if err != nil {
+		return Doc{}, false, err
 	}
-	ra, rb := []rune(a), []rune(b)
-	n := len(ra)
-	if len(rb) < n {
-		n = len(rb)
-	}
-	if n < 5 {
-		return false
-	}
-	return string(ra[:n]) == string(rb[:n]) || strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
-}
-
-func significantWords(s string) []string {
-	stop := map[string]bool{
-		"quel": true, "quelle": true, "quels": true, "quelles": true, "est": true, "le": true, "la": true,
-		"les": true, "un": true, "une": true, "des": true, "de": true, "du": true, "the": true, "a": true,
-		"an": true, "of": true, "is": true, "what": true, "how": true, "pour": true, "dans": true,
-		"combien": true, "temps": true, "faut": true, "delai": true, "duree": true, "avec": true,
-		"comment": true, "when": true, "does": true, "have": true,
-		"this": true, "that": true, "from": true, "your": true, "mon": true, "ma": true, "mes": true,
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, w := range strings.FieldsFunc(foldText(s), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	}) {
-		if len([]rune(w)) < 4 || stop[w] || seen[w] {
-			continue
+	wantFull, wantBody, wantTitle := contentHash(e.Title, e.Body), bodyHash(e.Body), normalizeContent(e.Title)
+	for _, d := range docs {
+		sameBody := bodyHash(d.Body) == wantBody
+		if contentHash(d.Title, d.Body) == wantFull || sameBody || (normalizeContent(d.Title) == wantTitle && sameBody) {
+			return d, true, nil
 		}
-		seen[w] = true
-		out = append(out, w)
 	}
-	return out
+	return Doc{}, false, nil
 }
 
-func matchingCandidate(e agent.Entry, candidates []agent.Candidate) string {
-	want := foldText(e.Title)
+func (k *KB) sameTitleDoc(e agent.Entry) (Doc, bool, error) {
+	docs, err := k.publishedDocs()
+	if err != nil {
+		return Doc{}, false, err
+	}
+	want := normalizeContent(e.Title)
 	if want == "" {
-		return ""
+		return Doc{}, false, nil
 	}
-	for _, c := range candidates {
-		if foldText(c.Title) == want {
-			return c.ID
+	for _, d := range docs {
+		if normalizeContent(d.Title) == want {
+			return d, true, nil
 		}
 	}
-	return ""
+	return Doc{}, false, nil
+}
+
+func (k *KB) docCandidate(id string) (agent.Candidate, bool) {
+	d, ok, err := k.Store.Get(id)
+	if err != nil || !ok {
+		return agent.Candidate{}, false
+	}
+	return agent.Candidate{ID: d.ID, Title: d.Title, Aliases: d.Aliases, Body: d.Body}, true
 }
 
 // Propose dépose une fiche dans inbox/. Si l'agent est disponible, il la
 // compare d'abord aux fiches proches : doublon (rien n'est écrit), fusion,
 // ou nouvelle fiche. Sans agent, la fiche est proposée telle quelle.
 func (k *KB) Propose(ctx context.Context, e agent.Entry, source string) (Item, *Duplicate, error) {
+	it, dup, _, err := k.proposeClassified(ctx, e, source)
+	return it, dup, err
+}
+
+func (k *KB) proposeClassified(ctx context.Context, e agent.Entry, source string) (Item, *Duplicate, int, error) {
 	if strings.TrimSpace(e.Title) == "" || strings.TrimSpace(e.Body) == "" {
-		return Item{}, nil, fmt.Errorf("%w : une fiche a besoin d'un titre et d'un corps", ErrInvalid)
+		return Item{}, nil, classNew, fmt.Errorf("%w : une fiche a besoin d'un titre et d'un corps", ErrInvalid)
 	}
 	doc := Doc{Title: e.Title, Aliases: e.Aliases, Tags: e.Tags, Lang: e.Lang, Product: e.Product, Body: e.Body}
 	it := Item{Kind: KindNew, Source: source, Doc: doc}
+	kind := classNew
 
 	if k.Agent != nil {
-		candidates, err := k.candidates(ctx, e)
-		if err != nil {
-			return Item{}, nil, err
+		if d, ok, err := k.exactDuplicate(e); err != nil {
+			return Item{}, nil, classNew, err
+		} else if ok {
+			return Item{}, &Duplicate{Title: e.Title, Target: d.ID, Reason: "même contenu qu'une fiche existante"}, classExact, nil
 		}
-		if id := matchingCandidate(e, candidates); id != "" {
-			return Item{}, &Duplicate{Title: e.Title, Target: id, Reason: "même titre qu'une fiche existante"}, nil
-		}
-		if len(candidates) > 0 {
-			d, err := k.Agent.Judge(ctx, e, candidates)
+		if d, ok, err := k.sameTitleDoc(e); err != nil {
+			return Item{}, nil, classNew, err
+		} else if ok {
+			it.Kind, it.Target, it.Reason = KindMerge, d.ID, "même titre, contenu mis à jour"
+			kind = classUpdate
+		} else {
+			candidates, err := k.candidates(ctx, e)
 			if err != nil {
-				return Item{}, nil, err
+				return Item{}, nil, classNew, err
 			}
-			switch d.Decision {
-			case "duplicate":
-				return Item{}, &Duplicate{Title: e.Title, Target: d.Target, Reason: d.Reason}, nil
-			case "merge":
-				it.Kind, it.Target, it.Reason = KindMerge, d.Target, d.Reason
-				it.Doc.Body = d.Body
-			default:
-				it.Reason = d.Reason
+			if len(candidates) > 0 {
+				dec, err := k.Agent.Judge(ctx, e, candidates)
+				if err != nil {
+					return Item{}, nil, classNew, err
+				}
+				switch dec.Decision {
+				case "duplicate":
+					return Item{}, &Duplicate{Title: e.Title, Target: dec.Target, Reason: dec.Reason}, classNear, nil
+				case "merge":
+					it.Kind, it.Target, it.Reason = KindMerge, dec.Target, dec.Reason
+					it.Doc.Body = dec.Body
+					kind = classUpdate
+				default:
+					it.Reason = dec.Reason
+				}
 			}
 		}
 	}
@@ -489,7 +529,7 @@ func (k *KB) Propose(ctx context.Context, e agent.Entry, source string) (Item, *
 			it.Current = &cur
 		}
 	}
-	return it, nil, err
+	return it, nil, kind, err
 }
 
 // candidates cherche les 3 fiches les plus proches, par mots-clés et par le

@@ -86,32 +86,47 @@ func TestJudgeReasonUsesNoteLanguage(t *testing.T) {
 }
 
 func TestAddDuplicateQuestionsStayDroppedAcrossLLMWording(t *testing.T) {
-	// Reproduces the QA 4/6 path: the extractor is classified duplicate, but
-	// question wording and judge target ids vary from run to run. Coverage
-	// must not depend on a lucky phrasing or an exact candidate id.
-	wordings := []string{
-		"Quel est le préavis de résiliation ?",
-		"Quel est le délai de préavis ?",
-		"Combien de temps faut-il pour résilier ?",
-		"Combien de temps de préavis pour résilier ?",
-		"Y a-t-il un préavis ?",
-		"Préavis ?",
+	// Tester 6-run: extract wording, judge targets, and coverage replies vary.
+	// Exact normalized content must yield 0 questions with no LLM coverage.
+	// Near-duplicates must yield 0 questions unless coverage lists unanswered ids;
+	// a failed or invalid coverage call also writes none.
+	type run struct {
+		title, body, question, judge, coverage string
+		coverageStatus                         int
 	}
-	targets := []string{"resilier", "Comment résilier mon abonnement ?", "resilier", "RESILIER", "resilier", "fiche-inconnue"}
-	for i := 0; i < 6; i++ {
-		i := i
+	runs := []run{
+		{"Comment résilier mon abonnement ?", "Depuis l'espace client, avec un préavis d'un mois.", "Quel est le préavis de résiliation ?", "duplicate", `{"unanswered":[]}`, 200},
+		{"Comment  résilier mon abonnement ?", "Depuis l'espace client, avec un préavis d'un mois.", "Quel est le délai de préavis ?", "new", `{"unanswered":["q0"]}`, 200},
+		{"COMMENT RÉSILIER MON ABONNEMENT ?", "depuis l'espace client, avec un preavis d'un mois.", "Combien de temps faut-il pour résilier ?", "duplicate", `not-json`, 200},
+		{"Comment annuler mon abonnement ?", "On résilie depuis l'espace client, préavis d'un mois.", "Combien de temps de préavis pour résilier ?", "duplicate", `{"unanswered":[]}`, 200},
+		{"Comment annuler mon abonnement ?", "On résilie depuis l'espace client, préavis d'un mois.", "Y a-t-il un préavis ?", "duplicate", ``, 500},
+		{"Comment annuler mon abonnement ?", "On résilie depuis l'espace client, préavis d'un mois.", "Préavis ?", "duplicate", `{"oops":true}`, 200},
+	}
+	for i, tc := range runs {
+		i, tc := i, tc
 		llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
-				Messages []struct{ Content string } `json:"messages"`
+				Temperature *float64                   `json:"temperature"`
+				Messages    []struct{ Content string } `json:"messages"`
 			}
 			json.NewDecoder(r.Body).Decode(&req)
 			system := req.Messages[0].Content
 			var out string
-			if strings.HasPrefix(system, "You turn raw") {
-				out = fmt.Sprintf(`{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
-				 "questions":[{"question":%q,"context":"Le ticket ne précise pas le préavis."}]}`, wordings[i])
-			} else {
-				out = fmt.Sprintf(`{"decision":"duplicate","target":%q,"reason":"Déjà couvert."}`, targets[i])
+			switch {
+			case strings.HasPrefix(system, "You turn raw"):
+				out = fmt.Sprintf(`{"entries":[{"title":%q,"aliases":[],"tags":["facturation"],"lang":"fr","body":%q}],
+				 "questions":[{"question":%q,"context":"Le ticket ne précise pas le préavis."}]}`, tc.title, tc.body, tc.question)
+			case strings.Contains(system, "coverage check"):
+				if req.Temperature == nil || *req.Temperature != 0 {
+					t.Errorf("run %d: coverage call must use temperature 0", i)
+				}
+				if tc.coverageStatus != 200 {
+					http.Error(w, "panne", tc.coverageStatus)
+					return
+				}
+				out = tc.coverage
+			default:
+				out = fmt.Sprintf(`{"decision":%q,"target":"resilier","reason":"Déjà couvert."}`, tc.judge)
 			}
 			b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
 			w.Write(b)
@@ -136,20 +151,79 @@ func TestAddDuplicateQuestionsStayDroppedAcrossLLMWording(t *testing.T) {
 			llm.Close()
 			t.Fatal(err)
 		}
-		if len(res.Duplicates) != 1 {
-			k.Close()
-			llm.Close()
-			t.Fatalf("run %d: expected a deterministic duplicate, got items=%+v dups=%+v", i, res.Items, res.Duplicates)
-		}
+		n := 0
 		for _, it := range res.Items {
 			if it.Kind == KindQuestion {
-				k.Close()
-				llm.Close()
-				t.Fatalf("run %d: question kept after duplicate (%q): %+v", i, wordings[i], it)
+				n++
 			}
+		}
+		if n != 0 {
+			k.Close()
+			llm.Close()
+			t.Fatalf("run %d: got %d question(s), want 0; items=%+v dups=%+v", i, n, res.Items, res.Duplicates)
 		}
 		k.Close()
 		llm.Close()
+	}
+}
+
+func TestAddSameTitleDifferentContentIsUpdate(t *testing.T) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		system := req.Messages[0].Content
+		var out string
+		switch {
+		case strings.HasPrefix(system, "You turn raw"):
+			out = `{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client, avec un préavis d'un mois. Le remboursement suit sous 14 jours."}],
+			 "questions":[{"question":"Le remboursement est-il automatique ?","context":"Le nouveau texte mentionne un remboursement."}]}`
+		case strings.Contains(system, "coverage check"):
+			out = `{"unanswered":["q0"]}`
+		default:
+			out = `{"decision":"duplicate","target":"resilier","reason":"même titre"}`
+		}
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
+		w.Write(b)
+	}))
+	defer llm.Close()
+	t.Setenv("KB_LLM_BASE_URL", llm.URL)
+	t.Setenv("KB_LLM_MODEL", "test")
+	t.Setenv("KB_EMBED_MODEL", "")
+
+	root := t.TempDir()
+	if err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "docs", "resilier.md"),
+		[]byte("---\ntitle: Comment résilier mon abonnement ?\ntags: [facturation]\nlang: fr\n---\nDepuis l'espace client, avec un préavis d'un mois.\n"), 0o644)
+	k, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	res, err := k.Add(context.Background(), "La résiliation donne aussi droit à un remboursement sous 14 jours.", "ticket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Duplicates) != 0 {
+		t.Fatalf("same title with new content must be an update, not a duplicate: %+v", res.Duplicates)
+	}
+	var merge, question bool
+	for _, it := range res.Items {
+		if it.Kind == KindMerge && it.Target == "resilier" {
+			merge = true
+		}
+		if it.Kind == KindQuestion && strings.Contains(it.Doc.Title, "remboursement") {
+			question = true
+		}
+	}
+	if !merge {
+		t.Fatalf("expected a merge/update proposal: %+v", res.Items)
+	}
+	if !question {
+		t.Fatalf("question from the new content should be kept: %+v", res.Items)
 	}
 }
 
@@ -162,8 +236,10 @@ func TestAddKeepsQuestionNotCoveredByDuplicate(t *testing.T) {
 		system := req.Messages[0].Content
 		var out string
 		if strings.HasPrefix(system, "You turn raw") {
-			out = `{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
+			out = `{"entries":[{"title":"Comment annuler mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
 			 "questions":[{"question":"Quel est le tarif de résiliation ?","context":"Le ticket demande le prix."}]}`
+		} else if strings.Contains(system, "coverage check") {
+			out = `{"unanswered":["q0"]}`
 		} else {
 			out = `{"decision":"duplicate","target":"resilier","reason":"Déjà couvert."}`
 		}
@@ -213,7 +289,7 @@ func TestAddDropsQuestionsAlreadyAnsweredByDuplicate(t *testing.T) {
 		system := req.Messages[0].Content
 		var out string
 		if strings.HasPrefix(system, "You turn raw") {
-			out = `{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client."}],
+			out = `{"entries":[{"title":"Comment résilier mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client, avec un préavis d'un mois."}],
 			 "questions":[
 			   {"question":"Quel est le préavis de résiliation ?","context":"Le ticket ne précise pas le préavis."},
 			   {"question":"Quel est le préavis de résiliation ?","context":"Doublon de la même question."}

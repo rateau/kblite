@@ -59,6 +59,8 @@ func fakeLLM(t *testing.T) *httptest.Server {
 			  {"title":"Comment exporter mes factures ?","aliases":["télécharger les factures"],"tags":["facturation"],"lang":"fr","body":"Menu Facturation, bouton Exporter."},
 			  {"title":"Résilier un abonnement","aliases":[],"tags":[],"lang":"fr","body":"Depuis l'espace client."}
 			],"questions":[{"question":"Quel est le délai de remboursement ?","context":"Le ticket mentionne un remboursement sans délai."}]}`
+		} else if strings.Contains(system, "coverage check") {
+			out = `{"unanswered":["q0"]}`
 		} else {
 			var p struct {
 				Proposal struct{ Title string } `json:"proposal"`
