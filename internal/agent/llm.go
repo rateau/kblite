@@ -31,27 +31,14 @@ func NewClient(baseURL, apiKey, model string) *Client {
 
 // JSON envoie un prompt système et un message, et décode la réponse JSON dans out.
 func (c *Client) JSON(ctx context.Context, system, user string, out any) error {
-	return c.json(ctx, system, user, out, nil)
-}
-
-// JSONTemp is JSON with an explicit temperature, used when a call must be deterministic.
-func (c *Client) JSONTemp(ctx context.Context, system, user string, temperature float64, out any) error {
-	return c.json(ctx, system, user, out, &temperature)
-}
-
-func (c *Client) json(ctx context.Context, system, user string, out any, temperature *float64) error {
-	payload := map[string]any{
+	reqBody, _ := json.Marshal(map[string]any{
 		"model": c.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": system},
 			{"role": "user", "content": user},
 		},
 		"response_format": map[string]string{"type": "json_object"},
-	}
-	if temperature != nil {
-		payload["temperature"] = *temperature
-	}
-	reqBody, _ := json.Marshal(payload)
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/chat/completions", bytes.NewReader(reqBody))
 	if err != nil {
 		return err

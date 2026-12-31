@@ -109,7 +109,7 @@ func TestAgentFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Items) != 3 || len(res.Duplicates) != 1 {
+	if len(res.Items) != 2 || len(res.Duplicates) != 1 {
 		t.Fatalf("add : %d propositions, %d doublons", len(res.Items), len(res.Duplicates))
 	}
 
@@ -131,10 +131,14 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("fusion non appliquée : %+v", d)
 	}
 
-	if _, err := k.Approve(kinds[KindQuestion].ID, Edits{}); err == nil {
+	qit, err := k.writeItem(Item{Kind: KindQuestion, Source: "ticket 42", Doc: Doc{Title: "Quel est le délai de remboursement ?", Body: "Le ticket mentionne un remboursement sans délai."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Approve(qit.ID, Edits{}); err == nil {
 		t.Fatal("une question sans réponse ne doit pas être publiée")
 	}
-	qid, err := k.Approve(kinds[KindQuestion].ID, Edits{Answer: "Sous 14 jours."})
+	qid, err := k.Approve(qit.ID, Edits{Answer: "Sous 14 jours."})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -304,58 +304,28 @@ func (k *KB) Add(ctx context.Context, raw, source string) (AddResult, error) {
 		hits, _ := k.Store.Search(e.Title, Filter{Kind: KindDoc}, 1)
 		k.LogQuery(e.Title, SourceTicket, hits)
 	}
-	var exactN, nearN, updateN, newN int
-	var cover []agent.Candidate
+	var linkedExisting bool
 	for _, e := range x.Entries {
 		it, dup, kind, err := k.proposeClassified(ctx, e, source)
 		if err != nil {
 			return res, err
 		}
 		switch kind {
-		case classExact:
-			exactN++
+		case classExact, classNear:
+			linkedExisting = true
 			res.Duplicates = append(res.Duplicates, *dup)
-		case classNear:
-			nearN++
-			res.Duplicates = append(res.Duplicates, *dup)
-			if d, ok := k.docCandidate(dup.Target); ok {
-				cover = append(cover, d)
-			}
 		case classUpdate:
-			updateN++
+			linkedExisting = true
 			res.Items = append(res.Items, it)
-			if d, ok := k.docCandidate(it.Target); ok {
-				cover = append(cover, d)
-			}
 		default:
-			newN++
 			res.Items = append(res.Items, it)
 		}
 	}
 	qs := dedupeQuestions(x.Questions)
 	writeQ := qs
-	switch {
-	case len(qs) == 0:
+	if linkedExisting {
+		// Merge or duplicate: write no extractor questions. Coverage is not consulted.
 		writeQ = nil
-	case exactN > 0 && nearN == 0 && updateN == 0 && newN == 0:
-		// Exact duplicate: write no extractor questions, and do not call the LLM.
-		writeQ = nil
-	case nearN > 0 || updateN > 0:
-		ids, err := k.Agent.Unanswered(ctx, qs, cover)
-		if err != nil {
-			writeQ = nil
-			break
-		}
-		keep := map[string]bool{}
-		for _, id := range ids {
-			keep[id] = true
-		}
-		writeQ = nil
-		for i, q := range qs {
-			if keep[fmt.Sprintf("q%d", i)] {
-				writeQ = append(writeQ, q)
-			}
-		}
 	}
 	for _, q := range writeQ {
 		k.mu.Lock()
@@ -460,14 +430,6 @@ func (k *KB) sameTitleDoc(e agent.Entry) (Doc, bool, error) {
 		}
 	}
 	return Doc{}, false, nil
-}
-
-func (k *KB) docCandidate(id string) (agent.Candidate, bool) {
-	d, ok, err := k.Store.Get(id)
-	if err != nil || !ok {
-		return agent.Candidate{}, false
-	}
-	return agent.Candidate{ID: d.ID, Title: d.Title, Aliases: d.Aliases, Body: d.Body}, true
 }
 
 // Propose dépose une fiche dans inbox/. Si l'agent est disponible, il la

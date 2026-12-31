@@ -167,6 +167,63 @@ func TestAddDuplicateQuestionsStayDroppedAcrossLLMWording(t *testing.T) {
 	}
 }
 
+func TestAddMergeWritesZeroQuestionsEvenIfCoverageSaysUncovered(t *testing.T) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		system := req.Messages[0].Content
+		var out string
+		switch {
+		case strings.HasPrefix(system, "You turn raw"):
+			out = `{"entries":[{"title":"Comment annuler mon abonnement ?","aliases":[],"tags":["facturation"],"lang":"fr","body":"Depuis l'espace client, préavis d'un mois, remboursement sous 14 jours."}],
+			 "questions":[
+			   {"question":"Quel est le préavis de résiliation ?","context":"Le ticket ne précise pas le préavis."},
+			   {"question":"Le remboursement est-il automatique ?","context":"Le ticket parle d'un remboursement."}
+			 ]}`
+		case strings.Contains(system, "coverage check"):
+			out = `{"unanswered":["q0","q1"]}`
+		default:
+			out = `{"decision":"merge","target":"resilier","body":"Depuis l'espace client, préavis d'un mois, remboursement sous 14 jours.","reason":"Ajoute le remboursement."}`
+		}
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": out}}}})
+		w.Write(b)
+	}))
+	defer llm.Close()
+	t.Setenv("KB_LLM_BASE_URL", llm.URL)
+	t.Setenv("KB_LLM_MODEL", "test")
+	t.Setenv("KB_EMBED_MODEL", "")
+
+	root := t.TempDir()
+	if err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "docs", "resilier.md"),
+		[]byte("---\ntitle: Comment résilier mon abonnement ?\ntags: [facturation]\nlang: fr\n---\nDepuis l'espace client, avec un préavis d'un mois.\n"), 0o644)
+	k, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	res, err := k.Add(context.Background(), "Annuler, préavis et remboursement ?", "ticket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge := false
+	for _, it := range res.Items {
+		if it.Kind == KindMerge {
+			merge = true
+		}
+		if it.Kind == KindQuestion {
+			t.Fatalf("merge must create zero questions, got %+v", it)
+		}
+	}
+	if !merge {
+		t.Fatalf("expected a merge proposal: items=%+v dups=%+v", res.Items, res.Duplicates)
+	}
+}
+
 func TestAddSameTitleDifferentContentIsUpdate(t *testing.T) {
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -210,20 +267,17 @@ func TestAddSameTitleDifferentContentIsUpdate(t *testing.T) {
 	if len(res.Duplicates) != 0 {
 		t.Fatalf("same title with new content must be an update, not a duplicate: %+v", res.Duplicates)
 	}
-	var merge, question bool
+	merge := false
 	for _, it := range res.Items {
 		if it.Kind == KindMerge && it.Target == "resilier" {
 			merge = true
 		}
-		if it.Kind == KindQuestion && strings.Contains(it.Doc.Title, "remboursement") {
-			question = true
+		if it.Kind == KindQuestion {
+			t.Fatalf("same-title update must create zero questions: %+v", it)
 		}
 	}
 	if !merge {
 		t.Fatalf("expected a merge/update proposal: %+v", res.Items)
-	}
-	if !question {
-		t.Fatalf("question from the new content should be kept: %+v", res.Items)
 	}
 }
 
@@ -269,14 +323,10 @@ func TestAddKeepsQuestionNotCoveredByDuplicate(t *testing.T) {
 	if len(res.Duplicates) != 1 {
 		t.Fatalf("duplicates: %+v", res.Duplicates)
 	}
-	kept := false
 	for _, it := range res.Items {
-		if it.Kind == KindQuestion && strings.Contains(it.Doc.Title, "tarif") {
-			kept = true
+		if it.Kind == KindQuestion {
+			t.Fatalf("duplicate must create zero questions: %+v", it)
 		}
-	}
-	if !kept {
-		t.Fatalf("uncovered question about tarif should be kept: %+v", res.Items)
 	}
 }
 
